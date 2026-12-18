@@ -1,5 +1,6 @@
 import { defaults, quote } from "./public/pricing.js";
-import { newInvite, readInvite, startCloud } from "./cloud-pair.js";
+import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
+import qrcode from "./qr.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -113,6 +114,7 @@ function init(){
   }
   function reset(){
     if(cloudController){cloudController.abort();cloudController=null;}
+    section.querySelector("#cloud-qr")?.replaceChildren();
     if(signalSocket){signalSocket.onclose=null;signalSocket.close();signalSocket=null;}
     channel?.close();pc?.close();pc=null;channel=null;expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
@@ -246,7 +248,7 @@ function init(){
   }
   enablePairing().catch(()=>{});
   const cloudBox=document.createElement("details");
-  cloudBox.innerHTML='<summary>Automatic pairing — PeerJS Cloud</summary><p>No self-hosted signaling server needed for this practice mode. Both devices must be online. PeerJS and STUN services receive connection metadata. Only the built-in sample is sent. Share invitations privately and approve the connection on the merchant device.</p><label>Private invitation or link<input id="cloud-code" autocomplete="off" spellcheck="false" maxlength="2048"></label><div class="row" id="cloud-actions"></div><p id="cloud-info"></p>';
+  cloudBox.innerHTML='<summary>Automatic pairing — PeerJS Cloud</summary><p>No self-hosted signaling server needed for this practice mode. Both devices must be online. PeerJS and STUN services receive connection metadata. Only the built-in sample is sent. Share invitations privately and approve the connection on the merchant device.</p><label>Private invitation or link<input id="cloud-code" autocomplete="off" spellcheck="false" maxlength="2048"></label><div class="row" id="cloud-actions"></div><p id="cloud-info"></p><div id="cloud-qr"></div>';
   section.append(cloudBox);
   const cloudCode=cloudBox.querySelector("#cloud-code"), cloudInfo=cloudBox.querySelector("#cloud-info");
   const cloudButton=(label,fn)=>{
@@ -268,15 +270,35 @@ function init(){
     const link=new URL(location.href);link.search="?customer="+slug;link.hash="peer="+code;
     if(merchant)cloudInfo.textContent="Starting online invitation…";
     await startCloud({merchant,slug,code,signal:controller.signal,
-      onStatus:message=>{if(!controller.signal.aborted){status(message);cloudInfo.textContent=message;}},
+      onStatus:message=>{if(!controller.signal.aborted){
+        status(message);cloudInfo.textContent=message;
+        if(merchant && message.startsWith("Online invitation ready.")){
+          const qr=qrcode(0,"M");qr.addData(link.href);qr.make();
+          const image=new Image();image.src=qr.createDataURL(5);image.alt="Private customer invitation QR";image.width=220;
+          const text=document.createElement("p");text.textContent="Scan privately on the customer device. The invitation is single-use and expires in ten minutes.";
+          cloudBox.querySelector("#cloud-qr").replaceChildren(image,text);
+        }else if(merchant)cloudBox.querySelector("#cloud-qr").replaceChildren();
+      }},
       approve:()=>confirm("Approve this invited practice customer? No personal files are accepted."),
-      onReady:dc=>{if(!controller.signal.aborted){bind(dc);cloudInfo.textContent="Private connection verified.";}}
+      onReady:dc=>{if(!controller.signal.aborted){bind(dc);cloudInfo.textContent="Private connection verified.";cloudBox.querySelector("#cloud-qr").replaceChildren();}}
     });
   });
   if(merchant)cloudButton("Copy customer invitation link",async()=>{
     if(!cloudCode.value)throw Error("Create an online invitation first.");
     const link=new URL(location.href);link.search="?customer="+slug;link.hash="peer="+cloudCode.value;
     try{await navigator.clipboard.writeText(link.href);cloudInfo.textContent="Invitation link copied.";}catch{prompt("Copy private invitation link",link.href);}
+  });
+  cloudButton("Check network compatibility",async()=>{
+    if(!navigator.onLine)throw Error("Internet offline.");
+    if(!window.isSecureContext||!window.RTCPeerConnection)throw Error("Secure WebRTC unsupported.");
+    const probe=new RTCPeerConnection(iceOptions().config);
+    const routes=new Set();
+    try{
+      probe.createDataChannel("route-check");
+      probe.onicecandidate=e=>{if(e.candidate?.type)routes.add(e.candidate.type);};
+      await gather(probe,await probe.createOffer());
+      cloudInfo.textContent=routes.has("srflx")?"STUN route detected. Peer-to-peer connection may work; TURN is not configured.":routes.has("host")?"Local route detected. Internet-assisted STUN route not confirmed; try the same Wi-Fi.":"No connection candidates found. Check browser permissions, VPN and network restrictions.";
+    }finally{probe.close();}
   });
   window.addEventListener("pagehide",()=>{cloudController?.abort();signalSocket?.close();channel?.close();pc?.close();});
 }
