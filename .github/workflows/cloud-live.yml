@@ -8,6 +8,8 @@ on:
       - 'test-document.js'
       - 'pilot-peer.js'
       - 'public/files.js'
+      - 'demo.js'
+      - 'index.html'
       - 'tests/print-assert.mjs'
       - 'tests/pilot-live.mjs'
       - 'vendor/**'

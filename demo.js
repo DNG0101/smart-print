@@ -196,6 +196,10 @@ function display() {
   }
   body.replaceChildren($("#customer").content.cloneNode(true));
   const form = $("form");
+  if(slug.startsWith("pilot-")){
+    form.onsubmit=e=>e.preventDefault();
+    return;
+  }
   const latest = jobs.at(-1);
   if (latest)
     $("#status").textContent =
@@ -241,7 +245,7 @@ function display() {
   };
   update();
 }
-window.addEventListener("hashchange", display);
+if(!slug.startsWith("pilot-"))window.addEventListener("hashchange", display);
 try {
   display();
 } catch {

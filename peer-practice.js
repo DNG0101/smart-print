@@ -45,7 +45,7 @@ async function storeOrder(id, settings, bytes, manifest=null) {
           const n=(count.result || 0)+1;
           counters.put(n,key);
           result={id,slug,date,token:date+"-"+String(n).padStart(3,"0"),settings,
-            document:manifest?bytes:new Blob([bytes],{type:"text/plain"}),manifest,created:Date.now()};
+            document:manifest?bytes:new Blob([bytes],{type:"text/plain"}),manifest,state:"Delivered",created:Date.now()};
           orders.add(result);
         };
       };
@@ -65,6 +65,20 @@ async function stored(clear=false){
       };
       tx.oncomplete=()=>resolve(result);
       tx.onabort=()=>reject(tx.error || Error("Storage unavailable"));
+    });
+  }finally{database.close();}
+}
+async function updateOrderState(id,next){
+  const database=await db();
+  try{
+    await new Promise((resolve,reject)=>{
+      const tx=database.transaction("orders","readwrite"),os=tx.objectStore("orders"),r=os.get(id);
+      tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error||Error("Order changed or is missing"));
+      r.onsuccess=()=>{
+        const row=r.result, current=row?.state||"Delivered";
+        if(!row||row.slug!==slug||!({Delivered:["Printing","Cancelled"],Printing:["Ready","Cancelled"],Ready:["Collected"],Collected:[],Cancelled:[]}[current]||[]).includes(next)){tx.abort();return;}
+        row.state=next;row.updated=Date.now();os.put(row);
+      };
     });
   }finally{database.close();}
 }
@@ -123,7 +137,18 @@ async function init(){
       }
       document.querySelector("#shop").textContent=identity.name;
     }else{
-      for(const id of ["add","handoff"])document.querySelector("#"+id)?.style.setProperty("display","none");
+      // The permanent customer portal has one actual quote, not a sample
+      // amount based on a user-entered hypothetical page count.
+      const body=document.querySelector("#body");
+      const form=body.querySelector("form");
+      if(!form)throw Error("Customer options are unavailable");
+      const count=form.elements.count;count.readOnly=true;count.value="1";
+      count.closest("label").textContent="Actual document pages are detected after file selection.";
+      const hiddenCount=document.createElement("input");hiddenCount.type="hidden";hiddenCount.name="count";hiddenCount.value="1";form.prepend(hiddenCount);
+      body.querySelector("h2").textContent="Print settings";
+      for(const id of ["add","handoff","quantity","amount","status"])document.querySelector("#"+id)?.style.setProperty("display","none");
+      body.querySelectorAll("section")[1].hidden=true;
+      document.querySelector("#switch").hidden=true;
     }
   }
   const section=document.createElement("section");
@@ -140,11 +165,21 @@ async function init(){
   const testBox=document.createElement("section");
   testBox.innerHTML=merchant
     ? '<h3>Private test document orders</h3><p>Use an approved PeerJS invitation. Only non-sensitive test documents; no real shop transactions or account authentication.</p>'
-    : '<h3>Send a selected test document</h3><p>For non-commercial testing only. Choose a file you created for testing, with no personal or confidential information. TXT, PNG, JPG, WebP; 1 MiB maximum. PDF is supported by the full hosted application.</p><label>Test document<input id="test-file" type="file" accept=".txt,.png,.jpg,.jpeg,.webp"></label><label><input id="test-consent" type="checkbox"> This file contains no personal or confidential information</label><output id="test-quote" aria-live="polite"></output>';
+    : '<h3>Send a selected test document</h3><p>For non-commercial testing only. Choose a file you created for testing, with no personal or confidential information. PDF, TXT, PNG, JPG, WebP; 1 MiB maximum.</p><label>Test document<input id="test-file" type="file" accept=".pdf,.txt,.png,.jpg,.jpeg,.webp"></label><label><input id="test-consent" type="checkbox"> This file contains no personal or confidential information</label><output id="test-quote" aria-live="polite"></output>';
   section.append(testBox);
+  if(pilot&&!merchant){
+    const form=document.querySelector("#body form");
+    const extra=document.createElement("div");
+    extra.innerHTML='<label>Paper size<select name="size"><option>A4</option><option>A3</option><option>A5</option><option>Letter</option><option>Legal</option></select></label><label>Orientation<select name="orientation"><option value="auto">Automatic</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label><label>Paper type<select name="paper"><option value="plain">Plain</option><option value="gloss">Glossy</option><option value="thick">Thick</option></select></label><label>Finishing<select name="finish"><option value="none">None</option><option value="staple">Staple</option><option value="spiral">Spiral</option><option value="laminate">Laminate</option></select></label><label>Colour pages in mixed mode<input name="mixed" maxlength="500" placeholder="e.g. 1,3-5"></label>';
+    form.append(extra);
+    form.elements.mode.add(new Option("Grayscale","gray"));
+    form.elements.mode.add(new Option("Mixed colour / monochrome","mixed"));
+    form.elements.binding.add(new Option("Double-sided (short edge)","short"));
+    testBox.querySelector("h3").textContent="Select document and submit";
+  }
   function testOptions(){
     const f=Object.fromEntries(new FormData(document.querySelector("#body form")));
-    return {copies:Number(f.copies),range:f.range||"",mode:f.mode,mixed:"",size:"A4",nup:Number(f.nup),orientation:"auto",paper:"plain",finish:"none",binding:f.binding};
+    return {copies:Number(f.copies),range:f.range||"",mode:f.mode,mixed:f.mixed||"",size:f.size||"A4",nup:Number(f.nup),orientation:f.orientation||"auto",paper:f.paper||"plain",finish:f.finish||"none",binding:f.binding};
   }
   async function updateTestQuote(){
     const v=++selectionVersion;
@@ -155,7 +190,8 @@ async function init(){
       const manifest=await describeTestFile(selectedFile,testOptions());
       if(v!==selectionVersion)return;
       selectedManifest=manifest;
-      output.textContent=manifest.name+" · "+manifest.item.count+" actual source pages · ₹"+(manifest.total/100).toFixed(2);
+      const q=quote([manifest.item],defaults);
+      output.textContent=manifest.name+" · "+manifest.item.count+" actual source pages · "+q.sides+" printed sides · "+q.sheets+" sheets · ₹"+(manifest.total/100).toFixed(2);
     }catch(e){if(v===selectionVersion)output.textContent=e.message;}
   }
   if(!merchant){
@@ -184,6 +220,19 @@ async function init(){
       b.onclick=()=>preview(order.document,item).catch(e=>status(e.message));
       const hint=document.createElement("p");hint.textContent="Print directly in the browser; no download required. Confirm printer and duplex settings in the dialog.";
       row.append(title,detail,print,b,hint);
+      if(pilot){
+        const state=order.state||"Delivered",tag=document.createElement("p");
+        tag.textContent="Order status: "+state;row.prepend(tag);
+        if(["Cancelled","Collected"].includes(state))print.disabled=true;
+        const next={Delivered:["Start printing","Printing"],Printing:["Confirm printed · Ready","Ready"],Ready:["Confirm collection","Collected"]}[state];
+        const advance=(label,target)=>{
+          const button=document.createElement("button");button.type="button";button.textContent=label;
+          button.onclick=async()=>{button.disabled=true;try{if(confirm(label+"?")){await updateOrderState(order.id,target);await render();}}catch(e){status(e.message);}finally{button.disabled=false;}};
+          row.append(button);
+        };
+        if(next)advance(...next);
+        if(["Delivered","Printing"].includes(state))advance("Cancel order","Cancelled");
+      }
       el.append(row);
     }
   }

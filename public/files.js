@@ -6,19 +6,23 @@ export const hex = (b) =>
 export const digest = async (data) =>
   hex(await crypto.subtle.digest("SHA-256", data));
 async function pdf(blob) {
-  const lib = await import("./pdf.min.mjs");
-  lib.GlobalWorkerOptions.workerSrc = new URL(
-    "./pdf.worker.min.mjs",
-    import.meta.url,
-  ).href;
+  // Pages publishes source assets, while the hosted server maps the installed package.
+  const staticPage = new URL(import.meta.url).pathname.endsWith("/public/files.js");
+  const library = staticPage ? "../vendor/pdfjs-5.4.149.min.mjs" : "./pdf.min.mjs";
+  const worker = staticPage ? "../vendor/pdfjs-5.4.149.worker.min.mjs" : "./pdf.worker.min.mjs";
+  const lib = await import(new URL(library, import.meta.url).href);
+  lib.GlobalWorkerOptions.workerSrc = new URL(worker, import.meta.url).href;
   const task = lib.getDocument({
     data: new Uint8Array(await blob.arrayBuffer()),
     isEvalSupported: false,
+    enableScripting: false,
     stopAtErrors: true,
     maxImageSize: 32000000,
     useWasm: false,
   });
-  const doc = await task.promise;
+  let doc;
+  try {doc = await task.promise;}
+  catch(e){await task.destroy().catch(()=>{});throw e;}
   return {
     numPages: doc.numPages,
     getPage: (n) => doc.getPage(n),
@@ -68,9 +72,10 @@ export async function inspect(
   if (kind === "pdf") {
     try {
       const doc = await pdf(file);
-      count = doc.numPages;
-      await doc.getPage(1);
-      await doc.destroy();
+      try {
+        count = doc.numPages;
+        await doc.getPage(1);
+      } finally {await doc.destroy();}
     } catch {
       throw Error("Unreadable or password-protected PDF");
     }

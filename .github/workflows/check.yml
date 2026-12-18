@@ -49,6 +49,7 @@ jobs:
           node smart-print/tests/demo.mjs
           node smart-print/tests/peer-practice.mjs
           node smart-print/tests/auto-practice.mjs
+          node smart-print/tests/pages-pdf.mjs
       - name: Build and smoke-test the production container
         working-directory: smart-print
         run: |
