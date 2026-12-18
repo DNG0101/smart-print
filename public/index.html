@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Smart Print</title
+  ><link rel="stylesheet" href="/auth/style.css" /><link
+    rel="manifest"
+    href="app.webmanifest"
+  />
+  <header>
+    <a class="brand" href="/auth/">◩ Smart Print</a>
+    <nav>
+      <a href="/auth/?account=existing">Shops</a
+      ><a href="/auth/?account=profile">Account</a
+      ><select aria-label="Language" id="language">
+        <option value="en">English</option>
+        <option value="te">తెలుగు</option>
+        <option value="hi">हिन्दी</option>
+      </select>
+    </nav>
+  </header>
+  <div role="alert"></div>
+  <main>Loading shop…</main>
+  <footer>
+    Smart Print · Keep this tab open during transfer. Browser data can be
+    evicted.
+  </footer>
+  <script type="module" src="app.js"></script>
+</html>

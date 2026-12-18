@@ -1,0 +1,832 @@
+import { quote, sizes, finishes, maxOrder } from "./pricing.js";
+import { inspect, preview, hex, prepare } from "./files.js";
+import { put, read, remove, keys, serial, unlock } from "./storage.js";
+import { connect } from "./transfer.js";
+const $ = (s, el = document) => el.querySelector(s),
+  main = $("main"),
+  params = new URLSearchParams(location.search),
+  merchant = params.has("merchant"),
+  slug = params.get(merchant ? "merchant" : "customer");
+let shop,
+  user,
+  root,
+  stopped = false;
+const esc = (x) =>
+  String(x ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll('"', "&quot;");
+const money = (n) =>
+  (n / 100).toLocaleString("en-IN", { style: "currency", currency: "INR" });
+const date = (n) =>
+  new Date(n).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+const iso = (n) => new Date(n + 19800000).toISOString().slice(0, 10);
+const error = (e) =>
+  ($("[role=alert]").textContent = e?.message || String(e || ""));
+const lang = $("#language");
+lang.value = localStorage.getItem("smart-print:lang") || "en";
+lang.onchange = () => {
+  localStorage.setItem("smart-print:lang", lang.value);
+  location.reload();
+};
+const t = (en, te, hi) => ({ en, te, hi })[lang.value] || en;
+function button(el, label, fn, primary = false) {
+  const b = document.createElement("button");
+  el.append(b);
+  b.textContent = label;
+  b.className = primary ? "primary" : "";
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      error("");
+      await fn(b);
+    } catch (e) {
+      error(e);
+      alert(e.message);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  return b;
+}
+async function api(op, data = {}) {
+  const r = await fetch(
+    "/api/v1/" + (op.startsWith("auth/") ? op : "print/" + op),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...data, slug }),
+    },
+  );
+  if (merchant && r.status === 401) {
+    stopped = true;
+    location.replace("/auth/?account=login&shop=" + slug);
+    throw Error("Session ended");
+  }
+  const result = await r.json();
+  if (!r.ok) throw Error(result.error);
+  return result;
+}
+function download(name, blob) {
+  const a = document.createElement("a");
+  a.download = name;
+  a.href = URL.createObjectURL(blob);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const describe = (f) =>
+  `${f.kind.toUpperCase()} · ${f.count} pages · ${f.range || "all"} × ${f.copies} · ${f.mode} ${f.mixed || ""} · ${f.size} ${f.paper} · ${f.orientation} · ${f.binding} · ${f.nup} up · ${f.finish} · ${money(f.amount)}`;
+const totals = (q) =>
+  `${q.selected} selected incl. copies · ${q.sides} sides · ${q.sheets} sheets · ${money(q.total)}`;
+function summary(j) {
+  return [
+    shop.name,
+    date(j.created),
+    j.token || "Provisional " + j.id,
+    j.status,
+    ...j.quote.items.map(describe),
+    totals(j.quote),
+    "Discount " + money(j.quote.discount) + " · Tax " + money(j.quote.tax),
+    "Received " + money(j.paid) + " " + j.method,
+    "Balance " + money(j.quote.total - j.paid),
+    j.note,
+  ].join("\n");
+}
+function receipt(el, j) {
+  button(el, "Save summary", () =>
+    download("order.txt", new Blob([summary(j)], { type: "text/plain" })),
+  );
+  button(el, "Print receipt", () => {
+    const pre = document.createElement("pre");
+    pre.textContent = summary(j);
+    main.hidden = true;
+    document.body.append(pre);
+    try {
+      window.print();
+    } finally {
+      main.hidden = false;
+      pre.remove();
+    }
+  });
+}
+const common = {
+  range: "",
+  mixed: "",
+  mode: "bw",
+  size: "A4",
+  copies: 1,
+  binding: "single",
+  paper: "plain",
+  finish: "none",
+  orientation: "auto",
+  nup: 1,
+};
+function options(el, f, change) {
+  const modes = {
+    mode: ["bw", "gray", "colour", "mixed"],
+    size: sizes,
+    binding: ["single", "long", "short"],
+    nup: [1, 2, 4],
+    paper: ["plain", "gloss", "thick"],
+    finish: finishes,
+    orientation: ["auto", "portrait", "landscape"],
+  };
+  const labels = {
+    range: "Pages · blank for all",
+    mixed: "Colour pages in mixed mode",
+    mode: "Ink",
+    size: "Sheet",
+    copies: t("Copies", "కాపీలు", "प्रतियाँ"),
+    binding: "Sides / duplex edge",
+    nup: "Pages per side",
+    paper: "Paper",
+    finish: "Finishing per copy",
+    orientation: "Orientation",
+  };
+  for (const k in common) {
+    const label = document.createElement("label");
+    label.textContent = labels[k];
+    el.append(label);
+    const input = document.createElement(modes[k] ? "select" : "input");
+    label.append(input);
+    if (modes[k]) for (const v of modes[k]) input.add(new Option(v, v));
+    else if (k === "copies") {
+      input.type = "number";
+      input.min = 1;
+      input.max = 100;
+    } else input.placeholder = "1,3-5";
+    input.value = f[k];
+    input.oninput = () => {
+      f[k] = typeof common[k] === "number" ? Number(input.value) : input.value;
+      change();
+    };
+  }
+}
+async function customer() {
+  const track = location.hash.slice(1).split(".");
+  if (
+    track.length === 2 &&
+    /^[a-f0-9-]{36}$/.test(track[0]) &&
+    /^[a-f0-9]{64}$/.test(track[1])
+  )
+    return tracking(...track);
+  const p = shop.rates;
+  main.innerHTML = `<span class=tag>${!p.open ? "Closed" : shop.online ? "Receiving orders" : "Offline · delivery will wait"}</span><h1>${esc(shop.name)}</h1>${esc(shop.hours)} · ${esc(shop.contact)}<p>B&W ${money(p.bw)} · Colour ${money(p.colour)} per side. Duplex discount ${money(p.duplexDiscount)} per side.</p><div id=pending></div><section id=drop><h2>${t("Choose documents", "ఫైళ్లు ఎంచుకోండి", "दस्तावेज़ चुनें")}</h2>Drop PDF, JPG, PNG, WebP or TXT files here. Up to 20 files, 25 MiB each, 100 MiB total. Convert Office files to PDF.<input type=file multiple aria-label="Documents" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"><label>Camera<input type=file accept="image/*" capture=environment></label><output></output></section><details><summary>Defaults for all documents</summary><div class=grid></div></details><div id=files></div><section id=checkout><label>Shop instructions · avoid personal details<textarea maxlength=500></textarea></label><h2 id=amount></h2><p id=cost></p><small>Review the settings above. Pay at the shop. Files are kept in your browser until transfer and on the receiving device afterwards. The server retains order details and instructions. Keep the tab open until you receive a token.</small><br></section>`;
+  for (const key of await keys(root + "draft:")) {
+    const d = await read(key);
+    if (!d) continue;
+    button($("#pending"), "Resume " + d.id.slice(0, 8), () => submit(d));
+    button($("#pending"), "Discard local draft", async () => {
+      if (
+        confirm(
+          "This removes local files only. Cancel any pending order on its tracking page first.",
+        )
+      ) {
+        await remove(root + d.id + ":");
+        await remove(key);
+        location.reload();
+      }
+    });
+  }
+  const files = [],
+    defaults = { ...common };
+  let draft,
+    busy = false;
+  const order = button(
+    $("#checkout"),
+    t("Submit order", "ఆర్డర్ పంపండి", "ऑर्डर भेजें"),
+    async () => {
+      if (busy) return;
+      if (draft) return submit(draft);
+      const q = quote(files, p);
+      if (!confirm("Confirm " + totals(q) + "?")) return;
+      const id = crypto.randomUUID(),
+        secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+      const d = {
+        id,
+        secret,
+        files: q.items,
+        total: q.total,
+        note: $("textarea").value,
+        version: shop.version,
+      };
+      try {
+        for (const [i, f] of files.entries())
+          await put(root + id + ":file:" + i, f.file);
+        await put(root + "draft:" + id, d);
+      } catch (e) {
+        await remove(root + id + ":");
+        throw e;
+      }
+      draft = d;
+      await submit(d);
+    },
+    true,
+  );
+  async function submit(d) {
+    await api("submit", d);
+    location.hash = d.id + "." + d.secret;
+    location.reload();
+  }
+  function price() {
+    try {
+      const q = quote(files, p);
+      $("#amount").textContent = totals(q);
+      $("#cost").textContent =
+        `Print & finishing ${money(q.subtotal)} · Discount ${money(q.discount)} · Service ${money(p.fee)} · Minimum ${money(p.minimum)} · Tax ${money(q.tax)}`;
+      order.disabled = !p.open || busy;
+    } catch (e) {
+      $("#amount").textContent = files.length
+        ? e.message
+        : "No documents selected";
+      $("#cost").textContent = "";
+      order.disabled = true;
+    }
+  }
+  options($("details .grid"), defaults, () => {});
+  button($("details"), "Apply to all", () => {
+    files.forEach((f) => Object.assign(f, defaults));
+    render();
+  });
+  function render() {
+    $("#files").replaceChildren();
+    files.forEach((f, i) => {
+      const el = document.createElement("article");
+      $("#files").append(el);
+      el.innerHTML = `<h2>${i + 1}. ${esc(f.file.name)}</h2>${f.count} pages · ${Math.ceil(f.bytes / 1024)} KiB<div class=grid></div>`;
+      options($(".grid", el), f, price);
+      button(el, "Preview", () => preview(f.file, f));
+      button(el, "Remove", () => {
+        files.splice(i, 1);
+        render();
+      });
+      if (i)
+        button(el, "Move up", () => {
+          files.splice(i, 1);
+          files.splice(i - 1, 0, f);
+          render();
+        });
+    });
+    price();
+  }
+  async function add(list) {
+    if (busy) return;
+    busy = true;
+    price();
+    const messages = [];
+    for (const file of list) {
+      try {
+        $("output").textContent = "Checking " + file.name;
+        if (
+          files.length >= 20 ||
+          files.reduce((n, x) => n + x.bytes, file.size) > maxOrder
+        )
+          throw Error("Order limit reached");
+        const info = await inspect(file);
+        if (files.some((f) => f.sha === info.sha))
+          throw Error("Duplicate. Change copies instead.");
+        files.push({ ...defaults, ...info, file });
+      } catch (e) {
+        messages.push(file.name + " • " + e.message);
+      }
+    }
+    $("output").textContent = messages.join(" / ");
+    busy = false;
+    render();
+  }
+  for (const input of document.querySelectorAll("input[type=file]"))
+    input.onchange = () => {
+      add([...input.files]);
+      input.value = "";
+    };
+  $("#drop").ondragover = (e) => e.preventDefault();
+  $("#drop").ondrop = (e) => {
+    e.preventDefault();
+    add([...e.dataTransfer.files]);
+  };
+  price();
+}
+const live = new Map(),
+  retry = new Map();
+function transfer(j, secret) {
+  if (live.has(j.id) || live.size >= 3) return;
+  const r = retry.get(j.id) || { at: 0, n: 0 };
+  if (r.at > Date.now()) return;
+  if (r.n >= 10) {
+    retry.delete(j.id);
+    return;
+  }
+  const report = (m) => {
+    const el = document.getElementById("progress" + j.id);
+    if (el) el.textContent = m || "Waiting for confirmation or reconnect…";
+    if (m === null) {
+      live.delete(j.id);
+      retry.set(j.id, {
+        at: Date.now() + (r.n >= 9 ? 60000 : Math.min(30000, 1000 * 2 ** r.n)),
+        n: r.n + 1,
+      });
+    }
+  };
+  const stop = connect({
+    job: j,
+    role: merchant ? "merchant" : "customer",
+    root,
+    secret,
+    ice: shop.ice,
+    forceRelay: r.n >= 2,
+    report,
+    ack: (hashes) => api("ack", { id: j.id, hashes }),
+  });
+  live.set(j.id, stop);
+}
+async function tracking(id, secret) {
+  const data = { id, secret };
+  let revision = -1;
+  async function poll() {
+    try {
+      const j = await api("track", data);
+      if (j.revision !== revision) {
+        main.innerHTML = `<span class=tag>${esc(shop.name)}</span><h1>${j.token ? "Token " + j.token : j.status === "Pending" ? "Pending delivery" : "No collection token"}</h1><h2>${j.status}</h2><output id="progress${id}"></output><article><pre>${esc(summary(j))}</pre></article><a href="?customer=${slug}">New order</a> `;
+        if (j.status === "Pending")
+          $("output").textContent =
+            "Provisional only. Keep this device online and this tab open. Pending orders expire after 48 hours.";
+        button(main, "Copy private tracking link", () =>
+          navigator.clipboard.writeText(location.href),
+        );
+        if (["Pending", "Delivered"].includes(j.status))
+          button(main, "Cancel order", async () => {
+            if (confirm("Cancel order?")) {
+              await api("cancel", data);
+              location.reload();
+            }
+          });
+        receipt(main, j);
+        revision = j.revision;
+      }
+      if (j.status === "Pending") {
+        if ((await keys(root + id + ":file:0")).length) transfer(j, secret);
+        else $("output").textContent = "Reopen on the original sending device.";
+        if (retry.get(id)?.n >= 10)
+          $("output").textContent =
+            "Pausing retries for a minute. Reload to resume now.";
+      } else {
+        live.get(id)?.();
+        await remove(root + id + ":");
+        await remove(root + "draft:" + id);
+      }
+      if (["Collected", "Cancelled", "Expired"].includes(j.status)) return;
+    } catch (e) {
+      error(e);
+    }
+    setTimeout(poll, revision === 0 ? 1800 : 6000);
+  }
+  await poll();
+}
+
+async function dashboard() {
+  user = await api("auth/me");
+  if (user.id !== shop.id) {
+    location.replace("/auth/?account=login&shop=" + slug);
+    return;
+  }
+  await unlock((await api("vault")).material);
+  let jobs = [],
+    signature = "",
+    receiving = true,
+    loaded = false;
+  main.innerHTML = `<span class=tag>Merchant workspace</span><h1>${esc(shop.name)}</h1><div id=tools></div><details id=config><summary>Prices, availability & retention</summary><p>Enter prices in paise. 100 paise = ₹1. Paper surcharges apply per sheet. Finish charges apply per copy. One colour page makes the whole side colour.</p><form><div class=grid></div><button class=primary>Save configuration</button></form></details><details id=storage><summary>Local Storage Management</summary><output></output><p>Clearing files keeps server order details. Browser eviction can also remove files. External downloads and printer queues must be cleared separately.</p></details><details id=stats><summary>Business summary</summary><div class=row><label>From<input type=date id=from></label><label>Through<input type=date id=to></label></div><pre></pre></details><h2>${t("Order queue", "ఆర్డర్లు", "ऑर्डर कतार")}</h2><div class=row><label>Search<input id=search placeholder="Token or reference"></label><label>Status<select id=filter><option>All</option><option>Pending</option><option>Delivered</option><option>Printing</option><option>Ready</option><option>Collected</option><option>Cancelled</option><option>Expired</option></select></label></div><div id=list></div>`;
+  const store = $("#storage"),
+    tools = $("#tools"),
+    stats = $("#stats");
+  const channel = window.BroadcastChannel ? new BroadcastChannel(root) : null;
+  channel?.addEventListener("message", () => location.reload());
+  const logout = async () => {
+    await api("auth/logout");
+    channel?.postMessage("logout");
+    location.replace("/auth/");
+  };
+  button(tools, "Log out", logout);
+  button(tools, "Pause receiving", (b) => {
+    receiving = !receiving;
+    b.textContent = receiving ? "Pause receiving" : "Resume receiving";
+    if (!receiving) for (const stop of live.values()) stop();
+  });
+  if ("Notification" in window)
+    button(tools, "Enable alerts", async (b) => {
+      b.textContent = await Notification.requestPermission();
+    });
+  const form = $("#config form");
+  for (const [k, v] of Object.entries(shop.rates)) {
+    const label = document.createElement("label");
+    $(".grid", form).append(label);
+    label.textContent =
+      {
+        retention: "Retention hours after collection",
+        tax: "Tax %",
+        discount: "Bulk discount %",
+        bulkSides: "Bulk threshold in sides",
+        open: "Accept orders",
+        prefix: "Token prefix",
+        bw: "Black & white",
+        duplexDiscount: "Duplex discount per side",
+      }[k] || k;
+    const input = document.createElement("input");
+    label.append(input);
+    input.name = k;
+    if (k === "open") {
+      input.type = "checkbox";
+      input.checked = v;
+    } else {
+      if (k !== "prefix") {
+        input.type = "number";
+        input.min = 0;
+        input.required = true;
+      }
+      input.value = v;
+    }
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const rates = Object.fromEntries(
+        Object.keys(shop.rates).map((k) => [
+          k,
+          k === "open"
+            ? form.elements[k].checked
+            : k === "prefix"
+              ? form.elements[k].value
+              : +form.elements[k].value,
+        ]),
+      );
+      await api("settings", { rates, version: shop.version });
+      location.reload();
+    } catch (e) {
+      error(e);
+    }
+  };
+  async function usage() {
+    const estimate = await navigator.storage?.estimate?.(),
+      local = await keys(root);
+    let bytes = 0,
+      temp = 0,
+      count = 0;
+    for (const key of local) {
+      const file = await read(key);
+      if (!file) continue;
+      if (key.includes(":part:")) temp += file.byteLength;
+      else {
+        bytes += file.size;
+        count++;
+      }
+    }
+    const mb = (n) => (n / 1048576).toFixed(2) + " MiB";
+    $("output", store).textContent =
+      `${count} documents · ${mb(bytes)} · Temporary ${mb(temp)} · ${new Set(local.map((k) => k.slice(root.length, root.length + 36))).size} local orders. ${estimate ? "Origin usage " + mb(estimate.usage) + " · available " + mb(estimate.quota - estimate.usage) : "Quota unavailable"}`;
+    return mb(bytes + temp);
+  }
+  store.ontoggle = () => {
+    if (store.open) usage().catch(error);
+  };
+  const done = (j) => ["Collected", "Cancelled", "Expired"].includes(j.status);
+  async function clear(mode, signout = false) {
+    const size = await usage();
+    const active = jobs
+      .filter((j) => !done(j))
+      .map((j) => j.token || j.id.slice(0, 8));
+    if (
+      !confirm(
+        (mode === "all"
+          ? "Delete this shop’s local files, partial transfers and shared app shell cache (" +
+            size +
+            " of files)? Active orders: " +
+            (active.join(", ") || "none") +
+            ". Delivered files may be permanently lost."
+          : "Delete " + mode + " files?") + " Server records remain.",
+      )
+    )
+      return;
+    stopped = true;
+    for (const stop of live.values()) stop();
+    await serial(root, async () => {
+      if (mode === "all") {
+        await remove(root);
+        if (window.caches) await caches.delete("smart-print-shell-v1");
+      } else if (mode === "temporary") {
+        for (const k of await keys(root))
+          if (k.includes(":part:")) await remove(k);
+      } else for (const j of jobs.filter(done)) await remove(root + j.id + ":");
+    });
+    channel?.postMessage("clear");
+    if (signout) return logout();
+    await api("auth/me");
+    location.reload();
+  }
+  button(store, "Delete completed files", () => clear("completed"));
+  button(store, "Delete temporary files", () => clear("temporary"));
+  button(store, "Clear All Local Data — Keep Me Logged In", () => clear("all"));
+  button(store, "Logout and Clear Local Data", () => clear("all", true));
+  if (navigator.storage?.persist)
+    button(store, "Request persistent storage", async (b) => {
+      b.textContent = (await navigator.storage.persist())
+        ? "Storage persisted"
+        : "Permission unavailable";
+    });
+  function report() {
+    const range = jobs.filter(
+      (j) =>
+        (!$("#from").value || iso(j.created) >= $("#from").value) &&
+        (!$("#to").value || iso(j.created) <= $("#to").value),
+    );
+    const actual = range.filter((j) => j.token && j.status !== "Cancelled");
+    const sum = (fn) => actual.reduce((n, j) => n + fn(j), 0);
+    const total = sum((j) => j.quote.total),
+      paid = sum((j) => j.paid);
+    $("pre", stats).textContent =
+      `IST · ${range.length} orders · ${actual.filter((j) => j.status === "Collected").length} collected · ${range.filter((j) => j.status === "Cancelled").length} cancelled
+Value ${money(total)} · Received ${money(paid)} · Due ${money(total - paid)}
+B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j.quote.colour)} · Sheets ${sum((j) => j.quote.sheets)}`;
+    return range;
+  }
+  $("#from").onchange = $("#to").onchange = report;
+  button(stats, "Export CSV", () =>
+    download(
+      "orders.csv",
+      new Blob(
+        [
+          [
+            "Date,Token,Status,Sides,Sheets,TotalPaise,PaidPaise",
+            ...report().map((j) =>
+              [
+                iso(j.created),
+                j.token,
+                j.status,
+                j.quote.sides,
+                j.quote.sheets,
+                j.quote.total,
+                j.paid,
+              ].join(","),
+            ),
+          ].join("\n"),
+        ],
+        { type: "text/csv" },
+      ),
+    ),
+  );
+  async function render() {
+    const list = document.createDocumentFragment();
+    for (const j of jobs.filter(
+      (j) =>
+        ($("#filter").value === "All" || $("#filter").value === j.status) &&
+        (j.id + " " + j.token)
+          .toLowerCase()
+          .includes($("#search").value.toLowerCase()),
+    )) {
+      const el = document.createElement("article");
+      list.append(el);
+      el.innerHTML = `<span class=tag>${j.status}</span><h2>${j.token || "Reference " + j.id.slice(0, 8)}</h2>${date(j.created)} · ${totals(j.quote)}<p>${esc(j.note)}</p><output id="progress${j.id}"></output>`;
+      let available = true;
+      for (const [i, f] of j.quote.items.entries()) {
+        const key = root + j.id + ":file:" + i,
+          p = document.createElement("p");
+        el.append(p);
+        p.textContent = describe(f) + " ";
+        if (j.token && (await keys(key)).includes(key)) {
+          const file = async () => {
+            const me = await api("auth/me");
+            if (me.id !== user.id) throw Error("Wrong account");
+            const blob = await read(key);
+            if (!blob) throw Error("Local file missing");
+            return blob;
+          };
+          button(p, "Preview", async () => preview(await file(), f));
+          button(p, "Download original", async () =>
+            download(j.token + "-" + (i + 1) + "." + f.kind, await file()),
+          );
+          button(p, "Prepare print PDF", async () => {
+            if (
+              confirm(
+                "Creates a flattened, fitted PDF with selected pages, layout and copies. Check image quality and page order. Print one copy, one page per side, with requested paper and duplex settings.",
+              )
+            )
+              download(
+                j.token + "-" + (i + 1) + "-print.pdf",
+                await prepare(await file(), f),
+              );
+          });
+          if (j.status === "Printing")
+            button(p, "Open print dialog", async () => {
+              const current = (await api("queue", {})).find(
+                (x) => x.id === j.id,
+              );
+              if (current?.revision !== j.revision)
+                throw Error("Refresh the order first");
+              const blob = await file();
+              if (
+                !confirm(
+                  "Manually set these options in the print dialog. For mixed pages, print each colour group separately. " +
+                    describe(f),
+                )
+              )
+                return;
+              if (f.kind === "pdf") {
+                const url = URL.createObjectURL(
+                  new Blob([blob], { type: "application/pdf" }),
+                );
+                window.open(url, "_blank", "noopener");
+                setTimeout(() => URL.revokeObjectURL(url), 300000);
+                alert(
+                  "Use Print in the PDF viewer. If blocked, download the original.",
+                );
+              } else {
+                const area = document.createElement("div");
+                if (f.kind === "txt") {
+                  const text = (await blob.text())
+                    .replaceAll("\r", "")
+                    .split("\n")
+                    .flatMap((l) => l.match(/.{1,76}/gu) || [""]);
+                  const { pages } = await import("./pricing.js");
+                  for (const n of pages(f.range, f.count)) {
+                    const page = document.createElement("pre");
+                    page.style.breakAfter = "page";
+                    page.textContent = text
+                      .slice((n - 1) * 55, n * 55)
+                      .join("\n");
+                    area.append(page);
+                  }
+                } else {
+                  const img = new Image();
+                  img.src = URL.createObjectURL(blob);
+                  await img.decode();
+                  area.append(img);
+                }
+                main.hidden = true;
+                document.body.append(area);
+                try {
+                  window.print();
+                } finally {
+                  main.hidden = false;
+                  area.remove();
+                  if ($("img", area)) URL.revokeObjectURL($("img", area).src);
+                }
+              }
+            });
+          if (done(j))
+            button(p, "Delete local file", async () => {
+              if (confirm("Delete this file?")) {
+                await remove(key);
+                await render();
+              }
+            });
+        } else {
+          available = false;
+          if (j.token) p.append("Not on this device or removed.");
+        }
+      }
+      const change = async (op, fields) => {
+        const result = await api(op, {
+          id: j.id,
+          revision: j.revision,
+          ...fields,
+        });
+        Object.assign(j, result);
+        signature = "";
+        await render();
+        report();
+      };
+      const step = (label, status) =>
+        button(
+          el,
+          label,
+          async () => {
+            if (confirm(label + "?"))
+              await change("status", { status, local: available });
+          },
+          true,
+        );
+      if (j.status === "Delivered" && available)
+        step("Start printing", "Printing");
+      if (j.status === "Printing") {
+        step("Confirm printed · Ready", "Ready");
+        step("Return to queue", "Delivered");
+      }
+      if (j.status === "Ready") {
+        step("Confirm collection", "Collected");
+        if (available) step("Reprint", "Printing");
+      }
+      if (["Pending", "Delivered"].includes(j.status))
+        step("Cancel", "Cancelled");
+      if (j.token) {
+        el.append(
+          document.createElement("br"),
+          "Received " +
+            money(j.paid) +
+            " · Balance " +
+            money(j.quote.total - j.paid) +
+            " ",
+        );
+        for (const method of ["Cash", "UPI", "Refund"])
+          button(el, method, async () => {
+            const v = prompt(
+              "After verifying " +
+                method +
+                ", enter total received in paise after this change",
+              String(method === "Refund" ? 0 : j.quote.total),
+            );
+            if (
+              v !== null &&
+              /^\d+$/.test(v) &&
+              confirm("Confirm received balance " + money(+v) + "?")
+            )
+              await change("payment", { method, paid: +v });
+          });
+        receipt(el, j);
+      }
+    }
+    $("#list").replaceChildren(
+      list.childNodes.length ? list : "No matching orders.",
+    );
+  }
+  $("#search").oninput = $("#filter").onchange = () => render().catch(error);
+  async function refresh() {
+    if (stopped) return;
+    try {
+      const next = await api("queue", { receive: receiving });
+      if (stopped) return;
+      if (
+        loaded &&
+        window.Notification?.permission === "granted" &&
+        next.some(
+          (j) =>
+            j.status === "Delivered" &&
+            !jobs.some((x) => x.id === j.id && x.token),
+        )
+      )
+        try {
+          new Notification("New print order received");
+        } catch {}
+      jobs = next;
+      loaded = true;
+      const sig = jobs.map((j) => j.id + j.revision).join();
+      const local = await keys(root);
+      let deleted = false;
+      if (local.length) {
+        const known = new Set(jobs.map((j) => j.id));
+        for (const orphan of new Set(
+          local.map((k) => k.slice(root.length, root.length + 36)),
+        ))
+          if (
+            !known.has(orphan) &&
+            (await api("retired", { id: orphan }).then((r) => r.retired))
+          )
+            await serial(root, () => remove(root + orphan + ":"));
+      }
+      for (const j of jobs) {
+        if (j.status === "Pending" && receiving && j.waiting) transfer(j);
+        else live.get(j.id)?.();
+        if (
+          done(j) &&
+          (j.status !== "Collected" ||
+            Date.now() - j.updated >= shop.rates.retention * 3600000) &&
+          local.some((k) => k.startsWith(root + j.id + ":"))
+        ) {
+          await serial(root, () => remove(root + j.id + ":"));
+          deleted = true;
+        }
+      }
+      if (deleted || signature !== sig || !$("#list").hasChildNodes()) {
+        await render();
+        report();
+        signature = sig;
+        if (store.open) await usage();
+      }
+    } catch (e) {
+      error(e);
+    }
+    setTimeout(refresh, 3000);
+  }
+  await refresh();
+}
+async function init() {
+  if (!params.size) {
+    location.replace("/auth/?account=existing");
+    return;
+  }
+  if (params.size !== 1 || !slug || !/^[a-z0-9-]{1,90}$/.test(slug))
+    throw Error("Check your shop URL");
+  shop = await api("shop");
+  root = (merchant ? "merchant:" : "customer:") + shop.id + ":";
+  await (merchant ? dashboard() : customer());
+}
+window.addEventListener("offline", () =>
+  error("Offline. Reconnect to resume."),
+);
+window.addEventListener("online", () => error(""));
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+init().catch((e) => {
+  main.textContent = e.message;
+  button(main, "Retry", () => location.reload());
+});
