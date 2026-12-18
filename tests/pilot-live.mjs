@@ -47,6 +47,10 @@ try{
  await merchant.getByText("Shop online · accepting test orders",{exact:true}).waitFor();
  // The original customer page discovers the correct merchant automatically, with no reload or code.
  await customer.locator("#merchant-availability[data-state=verified]").waitFor();
+ assert.equal(await customer.getByRole("button",{name:"Create customer offer",exact:true}).count(),0);
+ assert.equal(await customer.locator(".advanced-print").first().evaluate(e=>e.open),false);
+ assert.equal(await customer.locator("#test-file").isVisible(),true);
+ assert.equal(await customer.getByRole("button",{name:"Submit test order",exact:true}).isVisible(),true);
  await otherCustomer.goto(otherCustomerUrl);
  await otherCustomer.locator("#merchant-availability[data-state=verified]").waitFor();
  // A separate customer browser cannot log in as the merchant.
@@ -102,6 +106,7 @@ try{
  await merchant.getByText("Order status: Ready",{exact:true}).waitFor();
  await merchant.getByRole("button",{name:"Confirm collection",exact:true}).click();
  await merchant.getByText("Order status: Collected",{exact:true}).waitFor();
+ await merchant.getByText("Shop settings",{exact:true}).click();
  await merchant.getByRole("button",{name:"Pause receiving"}).click();
  await merchant.getByRole("button",{name:"Clear All Local Data — Keep Me Logged In"}).click();
  await merchant.getByText("Practice documents cleared. Token counter retained.").waitFor();

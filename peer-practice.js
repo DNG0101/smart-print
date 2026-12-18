@@ -116,7 +116,11 @@ async function init(){
   if((!validSlug.test(slug)&&!pilot) || params.size!==1 || (!params.has("merchant")&&!params.has("customer")))return;
   let identity=null;
   if(pilot){
-    document.querySelector("#notice").textContent="Browser-local educational pilot. No real customer documents or payments.";
+    document.body.classList.add("simple-shop",merchant?"merchant-view":"customer-view");
+    document.querySelector("main > .tag").textContent="TEST MODE";
+    document.querySelector("#notice").textContent="Use only non-sensitive test documents and test credentials.";
+    document.querySelector("#switch").hidden=true;
+    document.querySelector("header nav a").textContent="My shops";
     if(merchant){
       document.querySelector("#body").replaceChildren();
       identity=await savedShop(slug);
@@ -146,6 +150,8 @@ async function init(){
       count.closest("label").textContent="Actual document pages are detected after file selection.";
       const hiddenCount=document.createElement("input");hiddenCount.type="hidden";hiddenCount.name="count";hiddenCount.value="1";form.prepend(hiddenCount);
       body.querySelector("h2").textContent="Print settings";
+      body.querySelector("h2 + p")?.remove();
+      form.elements.copies.value="1";
       for(const id of ["add","handoff","quantity","amount","status"])document.querySelector("#"+id)?.style.setProperty("display","none");
       body.querySelectorAll("section")[1].hidden=true;
       document.querySelector("#switch").hidden=true;
@@ -177,21 +183,21 @@ async function init(){
       scheduleProbe(30000);return;
     }
     const controller=probeController=new AbortController();
-    showAvailability("checking","Finding the merchant for this customer link…");
+    if(!["verified","busy"].includes(availability.dataset.state))showAvailability("checking","Connecting to your shop…");
     try{
       const found=await probeShop(slug,controller.signal);
       if(controller!==probeController||controller.signal.aborted)return;
       probeFailures=0;
-      showAvailability(found.available?"verified":"busy",found.available?"Correct merchant verified · online":"Correct merchant verified · currently receiving another order");
+      showAvailability(found.available?"verified":"busy",found.available?"Shop online":"Shop busy — please wait");
       scheduleProbe(30000);
     }catch(e){
       if(controller!==probeController||controller.signal.aborted)return;
       if(/identity verification/.test(e.message)){
-        showAvailability("rejected","Merchant identity could not be verified. No documents will be sent to that connection.");
+        showAvailability("rejected","Shop could not be verified. No files sent.");
         return;
       }
       probeFailures++;
-      showAvailability("offline","This merchant is currently unavailable. Rechecking automatically; another shop will never be used.");
+      showAvailability("offline","Shop offline — reconnecting automatically");
       scheduleProbe(Math.min(30000,5000*2**Math.min(probeFailures-1,3)));
     }
   }
@@ -200,12 +206,12 @@ async function init(){
     if(pilot&&!merchant&&!leaving)scheduleProbe(1000);
   }
   if(pilot){
-    section.querySelector("h2").textContent=merchant?"Merchant order queue":"Send a print test order";
-    section.querySelector("p").textContent=merchant?"Stay online to receive non-sensitive test documents at this shop's permanent customer link.":"Select a non-sensitive test document, customize and submit. The merchant must be online and approve it.";
+    section.querySelector("h2").textContent=merchant?"Merchant order queue":"Print order";
+    section.querySelector("p").textContent=merchant?"Keep this page open to receive orders.":"Choose your files, check the price and submit.";
     for(const label of section.querySelectorAll("label"))label.hidden=true;
     if(!merchant){
       section.querySelector("h2").after(availability);
-      showAvailability("checking","Finding the merchant for this customer link…");
+      showAvailability("checking","Connecting to your shop…");
     }
   }
   const testBox=document.createElement("section");
@@ -217,11 +223,25 @@ async function init(){
     const form=document.querySelector("#body form");
     const extra=document.createElement("div");
     extra.innerHTML='<label>Paper size<select name="size"><option>A4</option><option>A3</option><option>A5</option><option>Letter</option><option>Legal</option></select></label><label>Orientation<select name="orientation"><option value="auto">Automatic</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label><label>Paper type<select name="paper"><option value="plain">Plain</option><option value="gloss">Glossy</option><option value="thick">Thick</option></select></label><label>Finishing<select name="finish"><option value="none">None</option><option value="staple">Staple</option><option value="spiral">Spiral</option><option value="laminate">Laminate</option></select></label><label>Colour pages in mixed mode<input name="mixed" maxlength="500" placeholder="e.g. 1,3-5"></label>';
-    form.append(extra);
+    const advanced=document.createElement("details");advanced.className="advanced-print";
+    advanced.innerHTML="<summary>More print settings</summary>";
+    advanced.append(form.elements.nup.closest("label"),extra);
+    form.append(advanced);
     form.elements.mode.add(new Option("Grayscale","gray"));
     form.elements.mode.add(new Option("Mixed colour / monochrome","mixed"));
     form.elements.binding.add(new Option("Double-sided (short edge)","short"));
-    testBox.querySelector("h3").textContent="Select documents and submit";
+    testBox.querySelector("h3").textContent="1. Choose documents";
+    const picker=testBox.querySelector("#test-file").closest("label");
+    picker.firstChild.textContent="Select files";
+    const consent=testBox.querySelector("#test-consent").closest("label");
+    consent.className="test-consent";
+    const body=document.querySelector("#body");
+    body.querySelector("h2").textContent="2. Print settings";
+    body.querySelectorAll("section")[1].remove();
+    picker.after(body);
+    const amount=testBox.querySelector("#test-quote");
+    amount.className="simple-total";
+    amount.before(consent);
     const input=testBox.querySelector("#test-file");input.multiple=true;
     const info=document.createElement("p");info.textContent="Select up to 5 non-sensitive test documents, each at most 1 MiB. Each document has independent print settings.";
     testBox.prepend(info);
@@ -232,15 +252,17 @@ async function init(){
       for(let i=1;i<Math.min(list.length,maxTestFiles);i++){
         const field=document.createElement("section"),name=document.createElement("h4");
         name.textContent="Document "+(i+1)+" — "+list[i].name;
-        const copy=form.cloneNode(true);copy.removeAttribute("id");
+        const copy=form.cloneNode(true);copy.removeAttribute("id");copy.querySelectorAll("details").forEach(d=>d.open=false);
         for(const el of copy.querySelectorAll("[id]"))el.removeAttribute("id");
         copy.onsubmit=e=>e.preventDefault();
         field.append(name,copy);others.append(field);additionalForms.push(copy);
         copy.addEventListener("input",()=>void updateTestQuote());
       }
-      if(list.length){info.textContent="Document 1 — "+list[0].name+". Use the print settings above for this document; configure other documents below.";}
+      info.textContent=list.length?list.length+" file(s) selected · first file: "+list[0].name:"Up to 5 files, 1 MiB each. PDF, TXT and images.";
     });
-    const msg=testBox.querySelector("p");if(msg)msg.textContent="Choose up to 5 generated, non-sensitive test documents. Maximum 1 MiB each. No actual commercial transactions.";
+    const msg=testBox.querySelector("p");if(msg)msg.textContent="Up to 5 files, 1 MiB each. PDF, TXT and images.";
+    const paragraphs=testBox.querySelectorAll(":scope > p");for(const p of paragraphs)if(p!==info)p.hidden=true;
+    info.textContent="Up to 5 files, 1 MiB each. PDF, TXT and images.";
   }
   function testOptions(form=document.querySelector("#body form")){
     const f=Object.fromEntries(new FormData(form));
@@ -282,7 +304,9 @@ async function init(){
   async function render(){
     if(!merchant)return;
     const el=get("orders");el.replaceChildren();
-    for(const order of (await stored()).sort((a,b)=>b.created-a.created)){
+    const orders=(await stored()).sort((a,b)=>b.created-a.created);
+    if(pilot&&!orders.length){const empty=document.createElement("p");empty.className="empty-queue";empty.textContent="No orders yet. New orders will appear here automatically.";el.append(empty);}
+    for(const order of orders){
       const row=document.createElement("article"), title=document.createElement("h3");
       title.textContent=(order.manifest?"Received test document token ":"Received practice token ")+order.token;
       row.append(title);
@@ -304,6 +328,8 @@ async function init(){
       const hint=document.createElement("p");hint.textContent="Order total ₹"+((order.manifest?.total??price(order.settings))/100).toFixed(2)+". Print directly in the browser; no download required. Confirm printer settings in the dialog.";
       row.append(hint);
       if(pilot){
+        row.className="order-card";
+        hint.textContent="Order total ₹"+((order.manifest?.total??price(order.settings))/100).toFixed(2);
         const state=order.state||"Delivered",tag=document.createElement("p");
         tag.textContent="Order status: "+state;row.prepend(tag);
 
@@ -433,18 +459,22 @@ async function init(){
           reset();bind(dc,true);status("Customer connected · waiting for order");
         });
       };
-      action("Start / retry receiving",start);
-      action("Pause receiving",()=>{shopController?.abort();reset();status("Receiving paused.");});
-      action("Log out",async()=>{shopController?.abort();reset();await logoutShop(slug);location.reload();});
+      const tools=document.createElement("details");tools.innerHTML="<summary>Shop settings</summary>";tools.className="shop-tools";
+      const clear=get("buttons").querySelector("button");if(clear)tools.append(clear);
+      tools.append(action("Start / retry receiving",start));
+      tools.append(action("Pause receiving",()=>{shopController?.abort();reset();status("Receiving paused.");}));
+      tools.append(action("Log out",async()=>{shopController?.abort();reset();await logoutShop(slug);location.reload();}));
+      section.append(tools);
+      testBox.hidden=true;
       const link=new URL(location.href);link.search="?customer="+slug;link.hash="";
-      const a=document.createElement("a");a.href=link.href;a.textContent="Permanent customer link";get("buttons").append(a);
+      const a=document.createElement("a");a.href=link.href;a.textContent="Open customer page";a.className="btn";get("buttons").append(a);
       const qrPanel=document.createElement("details");qrPanel.innerHTML="<summary>Customer QR and link</summary>";
       const qr=qrcode(0,"M");qr.addData(link.href);qr.make();
       const image=new Image();image.src=qr.createDataURL(5);image.width=220;image.alt="Permanent customer QR for "+identity.name;
       const copy=document.createElement("button");copy.type="button";copy.textContent="Copy customer link";
       copy.onclick=async()=>{try{await navigator.clipboard.writeText(link.href);copy.textContent="Copied";}catch{prompt("Copy customer link",link.href);}};
       qrPanel.append(image,document.createElement("br"),copy);
-      section.append(qrPanel);
+      get("buttons").after(qrPanel);
       void start().catch(e=>status(e.message));
     }
     render().catch(e=>status(e.message));
@@ -461,7 +491,7 @@ async function init(){
       await pc.setRemoteDescription(decode(get("in").value,"answer"));
       if(channel?.readyState!=="open")status("Connecting…");
     });
-    const sendTest=document.createElement("button");sendTest.type="button";sendTest.textContent=pilot?"Submit test order":"Submit test document";testBox.append(sendTest);
+    const sendTest=document.createElement("button");sendTest.type="button";sendTest.className="primary submit-order";sendTest.textContent=pilot?"Submit test order":"Submit test document";testBox.append(sendTest);
     sendTest.onclick=async()=>{
       sendTest.disabled=true;
       let started=false;
@@ -472,13 +502,13 @@ async function init(){
         if(pilot){
           if(submitting||(sent&&!received&&channel?.readyState==="open"))throw Error("An order is still being transferred.");
           submitting=true;started=true;stopProbe();
-          showAvailability("checking","Connecting to the verified merchant for this customer link…");
+          showAvailability("checking","Connecting to your shop…");
           pilotConnection?.abort();reset();
           const controller=pilotConnection=new AbortController();
           const connection=await findShop(slug,controller.signal,status);
           if(controller.signal.aborted){connection.close();throw Error("Connection cancelled");}
           bind(connection,true);
-          showAvailability("verified","Correct merchant verified · connected for this order");
+          showAvailability("verified","Shop connected");
         }else{
           if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
           if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
@@ -511,6 +541,10 @@ async function init(){
       window.addEventListener("offline",()=>{
         stopProbe();showAvailability("offline","Your device is offline. Rechecking automatically when internet returns.");
       });
+    }
+    if(!merchant){
+      section.querySelector("h2").after(availability);
+      testBox.after(get("status"));
     }
     window.addEventListener("pagehide",()=>{leaving=true;stopProbe();shopController?.abort();pilotConnection?.abort();channel?.close();});
     window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

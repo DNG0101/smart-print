@@ -10,7 +10,8 @@ for (const t of [p, m]) {
   t.on("pageerror", (e) => console.log(e.message));
 }
 await p.goto("http://127.0.0.1:8008/auth/");
-await p.locator(".btn").click();
+if(await p.locator("#legacy-demos").count())await p.locator("#legacy-demos > summary").click();
+await p.getByRole("link",{name:"Try a customer quote →",exact:true}).click();
 await p.getByText("₹20.00").waitFor();
 await p.locator("[name=range]").fill("1-3");
 await p.getByText("₹6.00").waitFor();
@@ -28,10 +29,12 @@ await m
   .filter({ hasText: "Collected" })
   .waitFor();
 await p.goto("http://127.0.0.1:8008/auth/?account=create");
+if(await p.locator("#legacy-demos").count())await p.locator("#legacy-demos > summary").click();
 await p.getByLabel("Sample shop name").fill("Practice Hub");
 await p.getByText("Create practice shop").click();
 await p.getByText("Practice links created below.").waitFor();
 await p.reload();
+if(await p.locator("#legacy-demos").count())await p.locator("#legacy-demos > summary").click();
 await p.getByText("Customer link", { exact: true }).click();
 await p.getByRole("heading", { name: "Practice Hub" }).waitFor();
 await p.locator("[name=range]").fill("odd");
