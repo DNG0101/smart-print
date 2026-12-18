@@ -41,6 +41,18 @@ jobs:
             cd ..
           done
           CHROME=$(which google-chrome) node smart-print/tests/browser.mjs
+      - name: Build and smoke-test the production container
+        working-directory: smart-print
+        run: |
+          set -euo pipefail
+          docker build -t smart-print:check .
+          docker run -d --name print-check -p 127.0.0.1:3111:3100 -v check-volume:/data -e ORIGIN=https://preview.invalid -e MAIL_FROM=check@example.invalid -e RESEND_API_KEY=disabled-for-smoke-test smart-print:check
+          trap 'docker rm -f print-check; docker volume rm check-volume' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3111/healthz | grep -q ok
+          for app in auth smart-print; do
+            curl -fsS -H 'Host: preview.invalid' "http://127.0.0.1:3111/$app/" | grep -q 'Smart Print'
+          done
+          docker exec print-check test -s /data/private.sqlite
       - id: revisions
         run: |
           echo "identity=$(git -C auth rev-parse HEAD)" >> "$GITHUB_OUTPUT"

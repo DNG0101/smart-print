@@ -74,3 +74,13 @@ Both Actions workflows check the paired repositories on push and pull request. M
 - No token yet? Keep both tabs online, check receiving, disk quota and /link upgrades. A stale online badge can last 30 seconds. Reopen on the original devices. Never clear pending documents to fix connectivity.
 - Missing local file? Check the receiving browser profile. If evicted or cleared, contact the customer for a fresh order. For expired login, sign in again. For 409 refresh before retrying. For undelivered verification links check SMTP and use Resend.
 - For release checks, limitations and measurements see [VALIDATION.md](VALIDATION.md).
+
+## Container deployment
+
+The public [walkthrough](https://dng0101.github.io/auth/) and [quote demo](https://dng0101.github.io/smart-print/) use only sample data. The full application runs under a separate HTTPS origin.
+
+1. Deploy this repository's Dockerfile as a single service. It builds the matching auth revision pinned by AUTH_REV. Update that pin after testing a new auth version. No third repository is required.
+2. Mount a persistent volume at /data, writable by uid 1000. Back up the volume and test restoration. Do not start a live shop on ephemeral storage.
+3. Set ORIGIN to the full public HTTPS origin without a trailing slash. Set MAIL_FROM to a verified sender and configure RESEND_API_KEY in the hosting provider's private variables, or SMTP_URL for hosts with SMTP support. Set ADMIN_EMAIL to the lowercase verified owner email. Keep secrets out of Git and build arguments.
+4. Route HTTPS and WebSockets to the application port. Preserve Host, overwrite X-Real-IP and prevent direct ingress to the container. GET /healthz should return ok. Verify a real email link, merchant login and a synthetic cross-device order before advertising any shop.
+5. Use the hosted /auth/ page and the QR codes generated there. The GitHub Pages preview never forwards credentials or documents.
