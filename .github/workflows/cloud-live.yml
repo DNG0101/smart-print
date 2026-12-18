@@ -18,6 +18,10 @@ jobs:
   cloud:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [sample, selected-document, permanent-shop]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,5 +50,8 @@ jobs:
           trap cleanup EXIT
           curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
           export CHROME="$(command -v google-chrome)"
-          node smart-print/tests/cloud-live.mjs
-          node smart-print/tests/pilot-live.mjs
+          case "${{ matrix.scenario }}" in
+            permanent-shop) node smart-print/tests/pilot-live.mjs ;;
+            sample|selected-document) TEST_SCENARIO="${{ matrix.scenario }}" node smart-print/tests/cloud-live.mjs ;;
+            *) exit 1 ;;
+          esac

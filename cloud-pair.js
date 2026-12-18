@@ -71,7 +71,7 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
   const peer=merchant?new Peer(id,iceOptions()):new Peer(iceOptions());
   const expires=Date.now()+10*60*1000;
   let accepted=false,ready=false,active=null,closed=false,retries=0,reconnectTimer=null,joinTimer=null,joinAttempts=0,retryJoin=false;
-  const pending=new Set(),timers=new Set();
+  const pending=new Set(),timers=new Set(),obsolete=new WeakSet();
   function later(fn,ms){const t=setTimeout(()=>{timers.delete(t);if(!closed)fn();},ms);timers.add(t);return t;}
   function cancel(t){clearTimeout(t);timers.delete(t);}
   function stop(){
@@ -129,9 +129,9 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
     conn.on("close",()=>{
       cancel(timeout);pending.delete(conn);
       if(done){stop();return;}
-      if(!merchant&&!closed&&!retryJoin)fail("Merchant invitation unavailable or declined. Ask for a fresh code.");
+      if(!merchant&&!closed&&!retryJoin&&!obsolete.has(conn))fail("Merchant invitation unavailable or declined. Ask for a fresh code.");
     });
-    conn.on("error",()=>{conn.close();if(!merchant&&!closed)fail("Could not connect to merchant. Try the same Wi-Fi or manual codes.");});
+    conn.on("error",()=>{conn.close();if(!merchant&&!closed&&!obsolete.has(conn))fail("Could not connect to merchant. Try the same Wi-Fi or manual codes.");});
   }
   function join(){
     if(closed||ready||merchant)return;
@@ -153,7 +153,7 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
     if(!merchant&&e.type==="peer-unavailable"&&joinAttempts<4){
       if(joinTimer!==null)return;
       retryJoin=true;
-      for(const conn of pending)conn.close();pending.clear();
+      for(const conn of pending){obsolete.add(conn);conn.close();}pending.clear();
       onStatus("Merchant not found yet. Retrying discovery…");
       joinTimer=later(()=>{joinTimer=null;join();},[1000,2000,4000][joinAttempts-1]||4000);
       return;
