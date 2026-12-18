@@ -17,3 +17,14 @@ Local Node 24.24, in-memory SQLite, synthetic mail, headless Chromium 158 and in
 One local run computed 10,000 simple quotes in 34 ms. From opening the merchant page to observing the token, the two browser runs took 5.86 s with direct negotiation timing out and 3.86 s with forced relay and an injected interruption. These include UI polling and are not internet transfer benchmarks.
 
 The service worker caches only static shell assets. A connection is required for registration, submission, tracking and receiving. Automatic cleanup and background delivery cannot run reliably while browsers are closed. No remote document backup is configured.
+
+## GitHub Actions results
+
+The paired checks passed on both [auth](https://github.com/DNG0101/auth/actions/runs/50285146764) and [smart-print](https://github.com/DNG0101/smart-print/actions/runs/50285146478). The hosted Chrome runners established a direct WebRTC path that the local loopback environment could not provide.
+
+| Run | Direct to token | Interrupted relay to token | 10,000 quotes |
+|---|---:|---:|---:|
+| auth | 1.939 s | 3.842 s | 18 ms |
+| smart-print | 1.838 s | 3.829 s | 16 ms |
+
+Both runs used separate browser contexts on one machine. Physical devices on independent mobile and shop networks still need acceptance testing. Both dependency audits returned zero known vulnerabilities at run time. Deployment jobs were skipped because these were push checks. No production endpoint was tested.
