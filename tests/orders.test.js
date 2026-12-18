@@ -123,3 +123,28 @@ test("shop boundaries, immutable quotes, scoped tickets and concurrent acknowled
   );
   assert.equal(new Set(tokens).size, list.length);
 });
+test("Shop restrictions, manual retention and alternating pages", async () => {
+  const { rules } = await import("../public/pricing.js");
+  const rates = rules({
+    ...defaults,
+    retention: -1,
+    maxMiB: 2,
+    offerColour: false,
+    offerSpiral: false,
+    offerA3: false,
+  });
+  assert.equal(rates.retention, -1);
+  assert.deepEqual(pages("odd", 5), [1, 3, 5]);
+  assert.deepEqual(pages("even", 5), [2, 4]);
+  assert.throws(() => pages("even", 1));
+  assert.throws(() =>
+    rules({ ...defaults, allowUPI: false, allowCash: false }),
+  );
+  for (const override of [
+    { size: "A3" },
+    { mode: "colour" },
+    { finish: "spiral" },
+    { bytes: 2097153 },
+  ])
+    assert.throws(() => quote([{ ...f, ...override }], rates));
+});

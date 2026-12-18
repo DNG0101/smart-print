@@ -3,12 +3,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      target:
-        description: Configured deployment environment
-        type: choice
-        options: [checks, demonstration, production]
-        default: checks
 permissions:
   contents: read
 jobs:
@@ -56,33 +50,3 @@ jobs:
             curl -fsS -H 'Host: preview.invalid' "http://127.0.0.1:3111/$app/" | grep -q 'Smart Print'
           done
           docker exec print-check test -s /data/private.sqlite
-      - id: revisions
-        run: |
-          echo "identity=$(git -C auth rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "print=$(git -C smart-print rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-    outputs:
-      identity: ${{ steps.revisions.outputs.identity }}
-      print: ${{ steps.revisions.outputs.print }}
-  deploy:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target != 'checks'
-    needs: test
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.target }}
-    concurrency: deploy-${{ inputs.target }}
-    permissions: {}
-    steps:
-      - name: Request paired release and smoke test
-        env:
-          HOOK: ${{ secrets.RELEASE_HOOK }}
-          ACCESS: ${{ secrets.RELEASE_ACCESS }}
-          URL: ${{ vars.ORIGIN }}
-          IDENTITY: ${{ needs.test.outputs.identity }}
-          PRINT: ${{ needs.test.outputs.print }}
-        run: |
-          set -euo pipefail
-          test -n "$ACCESS"
-          curl --proto '=https' -fsS --max-time 300 -o /dev/null -H "Authorization: Bearer $ACCESS" --data "auth=$IDENTITY&smart-print=$PRINT" "$HOOK"
-          curl --proto '=https' -fsS "$URL/auth/" | grep -q 'Smart Print'
-          curl --proto '=https' -fsS "$URL/smart-print/" | grep -q 'Smart Print'
-          curl --proto '=https' -fsS -H "Origin: $URL" -H 'Content-Type: application/json' -d '{}' "$URL/api/v1/print/health" | grep -q '"version":1'
-

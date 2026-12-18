@@ -18,6 +18,20 @@ export const defaults = {
   discount: 0,
   tax: 0,
   retention: 24,
+  maxMiB: 25,
+  offerA3: true,
+  offerA5: true,
+  offerLetter: true,
+  offerLegal: true,
+  offerSpiral: true,
+  offerStaple: true,
+  offerLaminate: true,
+  offerColour: true,
+  offerDuplex: true,
+  offerGloss: true,
+  offerThick: true,
+  allowUPI: true,
+  allowCash: true,
   open: true,
   prefix: "",
 };
@@ -33,8 +47,14 @@ export function rules(p) {
         typeof p.prefix === "string" && /^[A-Z0-9]{0,8}$/.test(p.prefix),
         "Use an uppercase token prefix",
       );
-    else if (k === "open")
-      valid(typeof p.open === "boolean", "Invalid availability");
+    else if (k === "retention" && p[k] === -1) continue;
+    else if (k === "maxMiB")
+      valid(
+        Number.isInteger(p[k]) && p[k] > 0 && p[k] <= 25,
+        "File size must be 1–25 MiB",
+      );
+    else if (typeof defaults[k] === "boolean")
+      valid(typeof p[k] === "boolean", "Invalid setting " + k);
     else
       valid(
         Number.isInteger(p[k]) &&
@@ -47,6 +67,7 @@ export function rules(p) {
     p.duplexDiscount <= Math.min(p.bw, p.colour),
     "Duplex discount exceeds side rate",
   );
+  valid(p.allowCash || p.allowUPI, "Choose at least one payment method");
   return Object.fromEntries(Object.keys(defaults).map((k) => [k, p[k]]));
 }
 export function pages(range, n) {
@@ -55,6 +76,13 @@ export function pages(range, n) {
     typeof range === "string" && range.length <= 500,
     "Check page selection",
   );
+  if (["odd", "even"].includes(range.trim().toLowerCase())) {
+    const result = Array.from({ length: n }, (_, i) => i + 1).filter(
+      (i) => i % 2 === Number(range.trim().toLowerCase() === "odd"),
+    );
+    valid(result.length, "No matching pages");
+    return result;
+  }
   const out = new Set();
   for (const part of (range.trim() || "1-" + n).split(",")) {
     const m = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
@@ -68,6 +96,9 @@ export function pages(range, n) {
 }
 export const maxFile = 25 * 1024 ** 2,
   maxOrder = 4 * maxFile;
+export function offered(p, x) {
+  return p["offer" + x.charAt(0).toUpperCase() + x.slice(1)] !== false;
+}
 export function quote(files, p) {
   valid(
     Array.isArray(files) && files.length && files.length <= 20,
@@ -118,6 +149,17 @@ export function quote(files, p) {
         ["auto", "portrait", "landscape"].includes(orientation) &&
         ["bw", "colour", "gray", "mixed"].includes(mode),
       "Check print options",
+    );
+    valid(f.bytes <= p.maxMiB * 1024 ** 2, "File exceeds shop limit");
+    valid(
+      [
+        size,
+        paper,
+        finish,
+        mode === "mixed" ? "colour" : mode,
+        binding === "single" ? "single" : "duplex",
+      ].every((x) => offered(p, x)),
+      "Option unavailable at this shop",
     );
     const list = pages(range, count),
       colors = mode === "mixed" ? pages(mixed, count) : [];

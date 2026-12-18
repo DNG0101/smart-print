@@ -1,6 +1,14 @@
-import { quote, sizes, finishes, maxOrder } from "./pricing.js";
+import { offered, quote, sizes, finishes, maxOrder } from "./pricing.js";
 import { inspect, preview, hex, prepare } from "./files.js";
-import { put, read, remove, keys, serial, unlock } from "./storage.js";
+import {
+  removeOne,
+  put,
+  read,
+  remove,
+  keys,
+  serial,
+  unlock,
+} from "./storage.js";
 import { connect } from "./transfer.js";
 const $ = (s, el = document) => el.querySelector(s),
   main = $("main"),
@@ -149,12 +157,20 @@ function options(el, f, change) {
     el.append(label);
     const input = document.createElement(modes[k] ? "select" : "input");
     label.append(input);
-    if (modes[k]) for (const v of modes[k]) input.add(new Option(v, v));
-    else if (k === "copies") {
+    if (modes[k]) {
+      for (const v of modes[k]) {
+        const service = ["long", "short"].includes(v)
+          ? "duplex"
+          : v === "mixed"
+            ? "colour"
+            : String(v);
+        if (offered(shop.rates, service)) input.add(new Option(v, v));
+      }
+    } else if (k === "copies") {
       input.type = "number";
       input.min = 1;
       input.max = 100;
-    } else input.placeholder = "1,3-5";
+    } else input.placeholder = "odd, even or 1,3-5";
     input.value = f[k];
     input.oninput = () => {
       f[k] = typeof common[k] === "number" ? Number(input.value) : input.value;
@@ -171,7 +187,29 @@ async function customer() {
   )
     return tracking(...track);
   const p = shop.rates;
-  main.innerHTML = `<span class=tag>${!p.open ? "Closed" : shop.online ? "Receiving orders" : "Offline · delivery will wait"}</span><h1>${esc(shop.name)}</h1>${esc(shop.hours)} · ${esc(shop.contact)}<p>B&W ${money(p.bw)} · Colour ${money(p.colour)} per side. Duplex discount ${money(p.duplexDiscount)} per side.</p><div id=pending></div><section id=drop><h2>${t("Choose documents", "ఫైళ్లు ఎంచుకోండి", "दस्तावेज़ चुनें")}</h2>Drop PDF, JPG, PNG, WebP or TXT files here. Up to 20 files, 25 MiB each, 100 MiB total. Convert Office files to PDF.<input type=file multiple aria-label="Documents" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"><label>Camera<input type=file accept="image/*" capture=environment></label><output></output></section><details><summary>Defaults for all documents</summary><div class=grid></div></details><div id=files></div><section id=checkout><label>Shop instructions · avoid personal details<textarea maxlength=500></textarea></label><h2 id=amount></h2><p id=cost></p><small>Review the settings above. Pay at the shop. Files are kept in your browser until transfer and on the receiving device afterwards. The server retains order details and instructions. Keep the tab open until you receive a token.</small><br></section>`;
+  main.innerHTML = `<span class=tag>${!p.open ? "Closed" : shop.online ? "Receiving orders" : "Offline · delivery will wait"}</span><h1>${esc(shop.name)}</h1>${esc(shop.hours)} · ${esc(shop.contact)}<p>B&W ${money(p.bw)} per side. ${p.offerColour ? "Colour " + money(p.colour) + " per side." : ""} ${p.offerDuplex ? "Duplex discount " + money(p.duplexDiscount) + " per side." : ""} Payment at collection · ${[p.allowCash ? "Cash" : "", p.allowUPI ? "UPI" : ""].filter(Boolean).join(" or ")}.</p><div id=pending></div><section id=drop><h2>${t("Choose documents", "ఫైళ్లు ఎంచుకోండి", "दस्तावेज़ चुनें")}</h2>Drop PDF, JPG, PNG, WebP or TXT files here. Up to 20 files, ${p.maxMiB} MiB each, 100 MiB total. Convert Office files to PDF.<input type=file multiple aria-label="Documents" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt"><label>Camera<input type=file accept="image/*" capture=environment></label><output></output></section><details><summary>Defaults for all documents</summary><div class=grid></div></details><div id=files></div><section id=checkout><label>Shop instructions · avoid personal details<textarea maxlength=500></textarea></label><h2 id=amount></h2><p id=cost></p><small>Review the settings above. Pay at the shop. Files are kept in your browser until transfer and on the receiving device afterwards. The server retains order details and instructions. Keep the tab open until you receive a token.</small><br></section>`;
+  const info = document.createElement("div");
+  info.className = "row";
+  if (shop.logo) {
+    const img = new Image();
+    img.src = shop.logo;
+    img.width = 76;
+    img.alt = "Shop logo";
+    info.append(img);
+  }
+  for (const [label, url] of [
+    ["Call shop", shop.phone && "tel:+" + shop.phone],
+    ["WhatsApp shop", shop.whatsapp && "https://wa.me/" + shop.whatsapp],
+  ]) {
+    if (url) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.textContent = label;
+      a.rel = "noopener noreferrer";
+      info.append(a);
+    }
+  }
+  $("h1").after(info);
   for (const key of await keys(root + "draft:")) {
     const d = await read(key);
     if (!d) continue;
@@ -183,7 +221,7 @@ async function customer() {
         )
       ) {
         await remove(root + d.id + ":");
-        await remove(key);
+        await removeOne(key);
         location.reload();
       }
     });
@@ -256,6 +294,35 @@ async function customer() {
       el.innerHTML = `<h2>${i + 1}. ${esc(f.file.name)}</h2>${f.count} pages · ${Math.ceil(f.bytes / 1024)} KiB<div class=grid></div>`;
       options($(".grid", el), f, price);
       button(el, "Preview", () => preview(f.file, f));
+      button(el, "Replace file", () => {
+        const pick = document.createElement("input");
+        pick.type = "file";
+        pick.accept = ".pdf,.jpg,.jpeg,.png,.webp,.txt";
+        pick.onchange = async () => {
+          const file = pick.files[0];
+          if (!file || busy) return;
+          busy = true;
+          price();
+          try {
+            if (
+              file.size > p.maxMiB * 1048576 ||
+              files.reduce((n, x) => n + (x === f ? 0 : x.bytes), file.size) >
+                maxOrder
+            )
+              throw Error("File or order limit exceeded");
+            const info = await inspect(file);
+            if (files.some((x) => x !== f && x.sha === info.sha))
+              throw Error("Duplicate document");
+            Object.assign(f, info, { file, range: "", mixed: "" });
+          } catch (e) {
+            error(e);
+          } finally {
+            busy = false;
+            render();
+          }
+        };
+        pick.click();
+      });
       button(el, "Remove", () => {
         files.splice(i, 1);
         render();
@@ -282,6 +349,8 @@ async function customer() {
           files.reduce((n, x) => n + x.bytes, file.size) > maxOrder
         )
           throw Error("Order limit reached");
+        if (file.size > p.maxMiB * 1048576)
+          throw Error("Shop limit " + p.maxMiB + " MiB");
         const info = await inspect(file);
         if (files.some((f) => f.sha === info.sha))
           throw Error("Duplicate. Change copies instead.");
@@ -350,6 +419,11 @@ async function tracking(id, secret) {
         if (j.status === "Pending")
           $("output").textContent =
             "Provisional only. Keep this device online and this tab open. Pending orders expire after 48 hours.";
+        if (j.token)
+          button(main, "Copy token", async (b) => {
+            await navigator.clipboard.writeText(j.token);
+            b.textContent = "Token copied";
+          });
         button(main, "Copy private tracking link", () =>
           navigator.clipboard.writeText(location.href),
         );
@@ -394,10 +468,38 @@ async function dashboard() {
     signature = "",
     receiving = true,
     loaded = false;
-  main.innerHTML = `<span class=tag>Merchant workspace</span><h1>${esc(shop.name)}</h1><div id=tools></div><details id=config><summary>Prices, availability & retention</summary><p>Enter prices in paise. 100 paise = ₹1. Paper surcharges apply per sheet. Finish charges apply per copy. One colour page makes the whole side colour.</p><form><div class=grid></div><button class=primary>Save configuration</button></form></details><details id=storage><summary>Local Storage Management</summary><output></output><p>Clearing files keeps server order details. Browser eviction can also remove files. External downloads and printer queues must be cleared separately.</p></details><details id=stats><summary>Business summary</summary><div class=row><label>From<input type=date id=from></label><label>Through<input type=date id=to></label></div><pre></pre></details><h2>${t("Order queue", "ఆర్డర్లు", "ऑर्डर कतार")}</h2><div class=row><label>Search<input id=search placeholder="Token or reference"></label><label>Status<select id=filter><option>All</option><option>Pending</option><option>Delivered</option><option>Printing</option><option>Ready</option><option>Collected</option><option>Cancelled</option><option>Expired</option></select></label></div><div id=list></div>`;
+  main.innerHTML = `<span class=tag>Merchant workspace</span><h1>${esc(shop.name)}</h1><div id=tools></div><details id=config><summary>Prices, availability & retention</summary><p>Enter prices in paise. 100 paise = ₹1. Paper surcharges apply per sheet. Finish charges apply per copy. One colour page makes the whole side colour.</p><form><div class=grid></div><button class=primary>Save configuration</button></form></details><details id=storage><summary>Local Storage Management</summary><output></output><p>Clearing files keeps server order details. Browser eviction can also remove files. External downloads and printer queues must be cleared separately.</p></details><details id=stats><summary>Business summary</summary><div class=row><label>From<input type=date id=from></label><label>Through<input type=date id=to></label></div><pre></pre></details><h2>${t("Order queue", "ఆర్డర్లు", "ऑर्डर कतार")}</h2><div class=row><label>Search<input id=search placeholder="Token or reference"></label><label>Status<select id=filter><option>All</option><option>Pending</option><option>Delivered</option><option>Accepted</option><option>Printing</option><option>Ready</option><option>Collected</option><option>Cancelled</option><option>Expired</option></select></label></div><div id=list></div>`;
   const store = $("#storage"),
     tools = $("#tools"),
     stats = $("#stats");
+  const overview = document.createElement("section");
+  tools.after(overview);
+  function showToday() {
+    const today = jobs.filter((j) => iso(j.created) === iso(Date.now()));
+    const active = today.filter((j) => j.token && j.status !== "Cancelled");
+    const sum = (fn) => active.reduce((n, j) => n + fn(j), 0);
+    const count = (status) => today.filter((j) => j.status === status).length;
+    overview.innerHTML = '<h2>Today · IST</h2><div class="row"></div>';
+    for (const text of [
+      today.length + " orders",
+      count("Delivered") + " new",
+      count("Pending") + " pending",
+      count("Accepted") + " accepted",
+      count("Printing") + " printing",
+      count("Ready") + " ready",
+      count("Collected") + " collected",
+      count("Cancelled") + " cancelled",
+      sum((j) => j.quote.items.length) + " documents",
+      sum((j) => j.quote.selected) + " pages",
+      money(sum((j) => j.quote.total)) + " value",
+      money(sum((j) => j.paid)) + " received",
+    ]) {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = text;
+      $(".row", overview).append(tag);
+    }
+  }
   const channel = window.BroadcastChannel ? new BroadcastChannel(root) : null;
   channel?.addEventListener("message", () => location.reload());
   const logout = async () => {
@@ -415,13 +517,40 @@ async function dashboard() {
     button(tools, "Enable alerts", async (b) => {
       b.textContent = await Notification.requestPermission();
     });
+  let audio;
+  function chime() {
+    if (!audio || audio.state !== "running") return;
+    const tone = audio.createOscillator(),
+      gain = audio.createGain();
+    tone.frequency.value = 740;
+    gain.gain.setValueAtTime(0.09, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.45);
+    tone.connect(gain);
+    gain.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.46);
+  }
+  if (window.AudioContext)
+    button(tools, "Enable sound", async (b) => {
+      if (audio) {
+        await audio.close();
+        audio = null;
+        b.textContent = "Enable sound";
+      } else {
+        audio = new AudioContext();
+        await audio.resume();
+        chime();
+        b.textContent = "Mute sound";
+      }
+    });
   const form = $("#config form");
   for (const [k, v] of Object.entries(shop.rates)) {
     const label = document.createElement("label");
     $(".grid", form).append(label);
     label.textContent =
       {
-        retention: "Retention hours after collection",
+        retention: "Delete collected files",
+        maxMiB: "Maximum file size (MiB)",
         tax: "Tax %",
         discount: "Bulk discount %",
         bulkSides: "Bulk threshold in sides",
@@ -429,15 +558,30 @@ async function dashboard() {
         prefix: "Token prefix",
         bw: "Black & white",
         duplexDiscount: "Duplex discount per side",
-      }[k] || k;
-    const input = document.createElement("input");
+      }[k] ||
+      k.replace(/^(offer|allow)/, (x) => (x === "offer" ? "Offer " : "Allow "));
+    const input = document.createElement(
+      k === "retention" ? "select" : "input",
+    );
+    if (k === "retention")
+      for (const hours of new Set([-1, 0, 1, 6, 12, 24, 48, 168, v]))
+        input.add(
+          new Option(
+            hours === -1
+              ? "Manual deletion"
+              : hours === 0
+                ? "Immediately"
+                : hours + " hours",
+            hours,
+          ),
+        );
     label.append(input);
     input.name = k;
-    if (k === "open") {
+    if (typeof v === "boolean") {
       input.type = "checkbox";
       input.checked = v;
     } else {
-      if (k !== "prefix") {
+      if (!["prefix", "retention"].includes(k)) {
         input.type = "number";
         input.min = 0;
         input.required = true;
@@ -451,7 +595,7 @@ async function dashboard() {
       const rates = Object.fromEntries(
         Object.keys(shop.rates).map((k) => [
           k,
-          k === "open"
+          typeof shop.rates[k] === "boolean"
             ? form.elements[k].checked
             : k === "prefix"
               ? form.elements[k].value
@@ -513,7 +657,7 @@ async function dashboard() {
         if (window.caches) await caches.delete("smart-print-shell-v1");
       } else if (mode === "temporary") {
         for (const k of await keys(root))
-          if (k.includes(":part:")) await remove(k);
+          if (k.includes(":part:")) await removeOne(k);
       } else for (const j of jobs.filter(done)) await remove(root + j.id + ":");
     });
     channel?.postMessage("clear");
@@ -544,10 +688,26 @@ async function dashboard() {
     $("pre", stats).textContent =
       `IST · ${range.length} orders · ${actual.filter((j) => j.status === "Collected").length} collected · ${range.filter((j) => j.status === "Cancelled").length} cancelled
 Value ${money(total)} · Received ${money(paid)} · Due ${money(total - paid)}
+Documents ${sum((j) => j.quote.items.length)} · Selected pages ${sum((j) => j.quote.selected)} · Pending ${range.filter((j) => j.status === "Pending").length} · Printing ${range.filter((j) => j.status === "Printing").length}
 B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j.quote.colour)} · Sheets ${sum((j) => j.quote.sheets)}`;
     return range;
   }
-  $("#from").onchange = $("#to").onchange = report;
+  $("#from").onchange = $("#to").onchange = () => {
+    report();
+    render().catch(error);
+  };
+  for (const [label, days] of [
+    ["Today", 1],
+    ["This month", 2],
+    ["All dates", 0],
+  ])
+    button(stats, label, () => {
+      const today = iso(Date.now());
+      $("#from").value =
+        days === 1 ? today : days === 2 ? today.slice(0, 8) + "01" : "";
+      $("#to").value = days ? today : "";
+      $("#from").onchange();
+    });
   button(stats, "Export CSV", () =>
     download(
       "orders.csv",
@@ -576,6 +736,8 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
     const list = document.createDocumentFragment();
     for (const j of jobs.filter(
       (j) =>
+        (!$("#from").value || iso(j.created) >= $("#from").value) &&
+        (!$("#to").value || iso(j.created) <= $("#to").value) &&
         ($("#filter").value === "All" || $("#filter").value === j.status) &&
         (j.id + " " + j.token)
           .toLowerCase()
@@ -673,7 +835,7 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
           if (done(j))
             button(p, "Delete local file", async () => {
               if (confirm("Delete this file?")) {
-                await remove(key);
+                await removeOne(key);
                 await render();
               }
             });
@@ -703,7 +865,8 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
           },
           true,
         );
-      if (j.status === "Delivered" && available)
+      if (j.status === "Delivered") step("Accept order", "Accepted");
+      if (["Delivered", "Accepted"].includes(j.status) && available)
         step("Start printing", "Printing");
       if (j.status === "Printing") {
         step("Confirm printed · Ready", "Ready");
@@ -713,8 +876,8 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
         step("Confirm collection", "Collected");
         if (available) step("Reprint", "Printing");
       }
-      if (["Pending", "Delivered"].includes(j.status))
-        step("Cancel", "Cancelled");
+      if (["Pending", "Delivered", "Accepted"].includes(j.status))
+        step("Reject order", "Cancelled");
       if (j.token) {
         el.append(
           document.createElement("br"),
@@ -724,7 +887,11 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
             money(j.quote.total - j.paid) +
             " ",
         );
-        for (const method of ["Cash", "UPI", "Refund"])
+        for (const method of ["Cash", "UPI", "Refund"].filter((x) =>
+          x === "Refund"
+            ? j.paid > 0
+            : j.status !== "Cancelled" && j.rates["allow" + x] !== false,
+        ))
           button(el, method, async () => {
             const v = prompt(
               "After verifying " +
@@ -754,19 +921,21 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
       if (stopped) return;
       if (
         loaded &&
-        window.Notification?.permission === "granted" &&
         next.some(
           (j) =>
             j.status === "Delivered" &&
             !jobs.some((x) => x.id === j.id && x.token),
         )
-      )
-        try {
-          new Notification("New print order received");
-        } catch {}
+      ) {
+        chime();
+        if (window.Notification?.permission === "granted")
+          try {
+            new Notification("New print order received");
+          } catch {}
+      }
       jobs = next;
       loaded = true;
-      const sig = jobs.map((j) => j.id + j.revision).join();
+      const sig = iso(Date.now()) + jobs.map((j) => j.id + j.revision).join();
       const local = await keys(root);
       let deleted = false;
       if (local.length) {
@@ -786,7 +955,8 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
         if (
           done(j) &&
           (j.status !== "Collected" ||
-            Date.now() - j.updated >= shop.rates.retention * 3600000) &&
+            (shop.rates.retention >= 0 &&
+              Date.now() - j.updated >= shop.rates.retention * 3600000)) &&
           local.some((k) => k.startsWith(root + j.id + ":"))
         ) {
           await serial(root, () => remove(root + j.id + ":"));
@@ -796,6 +966,7 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
       if (deleted || signature !== sig || !$("#list").hasChildNodes()) {
         await render();
         report();
+        showToday();
         signature = sig;
         if (store.open) await usage();
       }
@@ -817,6 +988,17 @@ async function init() {
   root = (merchant ? "merchant:" : "customer:") + shop.id + ":";
   await (merchant ? dashboard() : customer());
 }
+const theme = document.createElement("select");
+theme.setAttribute("aria-label", "Theme");
+for (const mode of ["System", "Light", "Dark"])
+  theme.add(new Option(mode, mode.toLowerCase()));
+theme.value = localStorage.getItem("smart-print:theme") || "system";
+theme.onchange = () => {
+  document.documentElement.dataset.theme = theme.value;
+  localStorage.setItem("smart-print:theme", theme.value);
+};
+$("nav").append(theme);
+theme.onchange();
 window.addEventListener("offline", () =>
   error("Offline. Reconnect to resume."),
 );

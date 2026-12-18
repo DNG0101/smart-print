@@ -12,6 +12,7 @@ async function tx(mode, fn) {
     t.onabort = () => reject(t.error);
   });
 }
+export const removeOne = (key) => tx("readwrite", (s) => s.delete(key));
 const bounds = (k) => IDBKeyRange.bound(k, k + "\uffff");
 export const remove = (prefix) =>
     tx("readwrite", (s) => s.delete(bounds(prefix))),

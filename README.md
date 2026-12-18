@@ -57,15 +57,15 @@ Same-origin POST JSON to /api/v1/print/{operation}. Include slug except for heal
 | ack | Receiving session, id and ordered SHA-256 hashes. Allocates IST daily token inside a transaction |
 | status / payment | id, revision and next status or cumulative paid plus method. Stale revisions return 409 |
 
-WebSocket /link takes a first JSON frame with role and id, plus customer secret or existing merchant cookie. No tokens in request URLs. The state progression is Pending → Delivered → Printing → Ready → Collected. Cancellation, expiry, return to queue and reprints are separately guarded.
+WebSocket /link takes a first JSON frame with role and id, plus customer secret or existing merchant cookie. No tokens in request URLs. The state progression is Pending → Delivered → Accepted (optional) → Printing → Ready → Collected. Cancellation, expiry, return to queue and reprints are separately guarded.
 
-Startup creates prices (tenant and version), jobs (id, tenant, capability digest, immutable quote and rates, status, timestamps, token, receiver, revision and payment), counters (tenant and IST day), vault (tenant material) and the auth tables. The jobs table enforces unique tenant tokens. Pending orders expire after 48 hours. Completed, cancelled and expired metadata ages out after 90 days. Collected files default to 24 hours, configurable from 0 to 720. Browser cleanup needs the appropriate dashboard open. Reopen customer tracking to clear a finished draft. Local deletion cannot guarantee forensic erasure.
+Startup creates prices (tenant and version), jobs (id, tenant, capability digest, immutable quote and rates, status, timestamps, token, receiver, revision and payment), counters (tenant and IST day), vault (tenant material) and the auth tables. The jobs table enforces unique tenant tokens. Pending orders expire after 48 hours. Completed, cancelled and expired metadata ages out after 90 days. Collected files default to 24 hours, with immediate, 1, 6, 12, 24, 48 and 168 hour options. Manual mode (-1) keeps collected files until explicit removal, browser eviction or retirement of the corresponding order metadata. Browser cleanup needs the appropriate dashboard open. Reopen customer tracking to clear a finished draft. Local deletion cannot guarantee forensic erasure.
 
 ## Hosting and rollback
 
 GitHub Pages alone cannot run this service. No live endpoint or paid resources are provisioned. Use one persistent Linux host with Node 24, a TLS reverse proxy, private disk and authenticated email delivery. Use separate demonstration and production hosts, data, SMTP credentials and release access. The included Caddyfile and systemd service assume sibling folders under /srv/print and a dedicated printapp user. Set PRINT_DOMAIN for Caddy. Create /etc/smart-print.env from .env.example with mode 0600, fill ORIGIN without a trailing slash, SMTP_URL, MAIL_FROM and ADMIN_EMAIL. Keep the DB outside both checkouts. Run npm ci --omit=dev in each folder. Start the service and proxy. Forward WebSocket upgrades, preserve Host and overwrite X-Real-IP. Never log request bodies, cookies, fragments, secrets or file contents.
 
-Both Actions workflows check the paired repositories on push and pull request. Manual releases require protected GitHub environments named demonstration or production, variable ORIGIN and secrets RELEASE_HOOK and RELEASE_ACCESS. The operator must provide an HTTPS deployment endpoint accepting a bearer-authenticated POST of the two tested commit hashes as auth and smart-print. It must serialize releases across both repositories, validate hashes against trusted main commits, install both versions, back up SQLite, restart the service and return success only when ready. Without that endpoint use the manual host procedure. Workflows smoke test both paths and database health. To roll back, stop writes, restore the last tested pair and a compatible SQLite backup including WAL changes, restart, then test login and a synthetic transfer.
+Both Actions workflows exercise both projects locally on the runner. GitHub Pages publishes the two static sites from the main branches. External release hooks are disabled. For rollback, revert the paired changes in both repositories and recheck both builds. Back up SQLite before changing local versions.
 
 ## Capacity and troubleshooting
 
@@ -77,7 +77,7 @@ Both Actions workflows check the paired repositories on push and pull request. M
 
 ## Container deployment
 
-The public [walkthrough](https://dng0101.github.io/auth/) and [quote demo](https://dng0101.github.io/smart-print/) use only sample data. The full application runs under a separate HTTPS origin.
+The public [walkthrough](https://dng0101.github.io/auth/) and [quote demo](https://dng0101.github.io/smart-print/) use only sample data. Only the sample sites are public. The following optional host configuration is for separate testing, outside the GitHub Pages deployment.
 
 1. Deploy this repository's Dockerfile as a single service. It builds the matching auth revision pinned by IDENTITY_COMMIT. Update that pin after testing a new auth version. No third repository is required.
 2. Mount a persistent volume at /data, writable by uid 1000. Back up the volume and test restoration. Do not start a live shop on ephemeral storage.
@@ -90,3 +90,12 @@ The public [walkthrough](https://dng0101.github.io/auth/) and [quote demo](https
 GitHub Pages publishes index.html from main in both projects. The sample calculator uses public/pricing.js. Its QR codes encode only the example settings in the link fragment. The receiving browser recalculates the amount and asks before adding a sample to its local queue. Each tab has independent, temporary state. This is an educational simulation without authentication, document uploads, payments or real order delivery.
 
 QR encoding uses qrcode-generator 1.4.4 by Kazuhiko Arase (MIT), vendored as qr.js with an ES module export. No third-party QR service is called.
+
+
+### Updated test and operator notes
+
+- From the parent of both repositories, run the two npm test commands above. Then set CHROME to a local Chrome executable and run node smart-print/tests/browser.mjs. It creates two isolated contexts, synthetic documents, an in-memory SQLite database and an in-memory mail sink.
+- For the Pages tests, serve the parent on loopback port 8008 with python3 -m http.server 8008 --bind 127.0.0.1 and run node smart-print/tests/demo.mjs with CHROME set. These tests exercise practice shop creation, QR links and cross-context quote import.
+- In the full dashboard, choose which services and paper sizes to offer, a file size cap and at least one payment method. A4, plain paper and monochrome are the base options. Prices are in paise. Use odd, even or numeric ranges for page selection. Set retention in the same panel. Use Today and This month in the business summary to filter both report and queue in Indian time.
+- Enable sound after opening the receiving tab. Confirm physical printing and bank receipts manually. There is no automated bank settlement, UPI payee verification or live UPI payment QR. The QR in the account profile opens the shop. It never asks for payment.
+- Verify physical printing, independent networks, accessibility, translations, production mail delivery, long retention windows and shared-device behavior separately. A passing CI run does not establish these outcomes.

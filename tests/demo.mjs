@@ -27,4 +27,18 @@ await m
   .filter({ hasText: "₹6.00" })
   .filter({ hasText: "Collected" })
   .waitFor();
+await p.goto("http://127.0.0.1:8008/auth/?account=create");
+await p.getByLabel("Sample shop name").fill("Practice Hub");
+await p.getByText("Create practice shop").click();
+await p.getByText("Practice links created below.").waitFor();
+await p.reload();
+await p.getByText("Customer link", { exact: true }).click();
+await p.getByRole("heading", { name: "Practice Hub" }).waitFor();
+await p.locator("[name=range]").fill("odd");
+await p.getByText("₹10.00").waitFor();
+await p.getByText("Merchant queue", { exact: true }).click();
+await p.getByText("Customer demo QR").click();
+await p.getByText("Copy demo link").click();
+await p.getByText("Copied", { exact: true }).waitFor();
+console.log("Demo quote handoff, custom practice shop and customer QR passed");
 await b.close();

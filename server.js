@@ -25,7 +25,7 @@ const online = new Map(),
 const prices = (id) => {
   const row = one("select * from prices where tenant=?", id);
   return row
-    ? { version: row.version, rates: JSON.parse(row.data) }
+    ? { version: row.version, rates: { ...defaults, ...JSON.parse(row.data) } }
     : { version: 0, rates: defaults };
 };
 const uuid = (s) => typeof s === "string" && /^[a-f0-9-]{36}$/.test(s);
@@ -48,7 +48,8 @@ function view({ proof, tenant, ...j }) {
 }
 const transitions = {
   Pending: ["Cancelled"],
-  Delivered: ["Printing", "Cancelled"],
+  Delivered: ["Accepted", "Printing", "Cancelled"],
+  Accepted: ["Printing", "Cancelled"],
   Printing: ["Ready", "Delivered"],
   Ready: ["Collected", "Printing"],
 };
@@ -217,6 +218,11 @@ function api(op, b, req) {
       check(
         j.token &&
           ["Cash", "UPI", "Refund"].includes(b.method) &&
+          (b.method === "Refund"
+            ? b.paid <= j.paid
+            : j.status !== "Cancelled" &&
+              JSON.parse(j.rates)["allow" + b.method] !== false &&
+              b.paid >= j.paid) &&
           Number.isInteger(b.paid) &&
           b.paid >= 0 &&
           b.paid <= JSON.parse(j.quote).total,

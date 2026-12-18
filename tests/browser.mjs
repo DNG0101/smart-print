@@ -24,6 +24,10 @@ try {
   await m.fill("[name=name]", "Paper Corner");
   await m.fill("[name=email]", email);
   await m.fill("[name=password]", password);
+  await m.fill("[autocomplete=new-password]", password + "1");
+  await click(m, "Create your shop");
+  await wait(m, "Passwords do not match");
+  await m.fill("[autocomplete=new-password]", password);
   await click(m, "Create your shop");
   await wait(m, "If eligible");
   await m.goto(outbox.get(email));
@@ -35,6 +39,29 @@ try {
   await m.fill("[name=password]", password);
   await click(m, "Merchant login");
   await wait(m, "Order queue");
+  await m.locator("#config summary").click();
+  await m.selectOption("[name=retention]", "-1");
+  await m.uncheck("[name=offerA3]");
+  await Promise.all([
+    m.waitForEvent("domcontentloaded"),
+    click(m, "Save configuration"),
+  ]);
+  await wait(m, "Order queue");
+  assert.equal(await m.locator("[name=retention]").inputValue(), "-1");
+  assert.equal(await m.locator("[name=offerA3]").isChecked(), false);
+  assert.equal(
+    await m.evaluate(async () => {
+      const storage = await import("./storage.js");
+      const prefix = "merchant:check:file:";
+      await storage.put(prefix + 1, new Blob(["one"]));
+      await storage.put(prefix + 10, new Blob(["ten"]));
+      await storage.removeOne(prefix + "1");
+      const remaining = await storage.read(prefix + 10);
+      await storage.remove(prefix);
+      return remaining.text();
+    }),
+    "ten",
+  );
   await m.goto(origin + "/auth/?account=profile");
   await wait(m, "Merchant dashboard");
   assert.equal(await m.locator("img").count(), 2);
@@ -112,6 +139,7 @@ try {
       ).getPageCount(),
       1,
     );
+    await click(m, "Accept order");
     await click(m, "Start printing");
     await click(m, "Confirm printed · Ready");
     await m

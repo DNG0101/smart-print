@@ -7,6 +7,15 @@ const shops = new Map([
   ["venkateshwara-xerox", "Venkateshwara Xerox"],
   ["sai-xerox", "Sai Xerox"],
 ]);
+const custom = /^demo-([a-z0-9-]{2,45})-[a-f0-9]{12}$/.exec(slug);
+if (custom)
+  shops.set(
+    slug,
+    custom[1]
+      .split("-")
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" "),
+  );
 const key = "smart-print:demo:v1:" + slug;
 const body = $("#body");
 const currency = (n) =>
@@ -76,7 +85,7 @@ function display() {
     (q.size === 1 && !merchant && !q.has("customer"))
   ) {
     $("#notice").textContent =
-      "This demo accepts only the two sample shops. Choose one from Sample shops.";
+      "Unknown demo link. Choose a sample shop or create a practice shop.";
     return;
   }
   $("#shop").textContent = shops.get(slug);
@@ -145,10 +154,12 @@ function display() {
     addQR(counter, change.href, "Scan to try the customer view");
     body.append(counter);
     if (!jobs.length && !code)
-      body.innerHTML +=
+      body.insertAdjacentHTML(
+        "beforeend",
         '<section>No sample orders yet. <a href="?customer=' +
-        slug +
-        '">Try a quote in this tab →</a></section>';
+          slug +
+          '">Try a quote in this tab →</a></section>',
+      );
     for (const job of jobs.slice().reverse()) {
       const card = document.createElement("article");
       const title = document.createElement("h3");
