@@ -2,10 +2,10 @@ import {assertDirectPrint,onePageCopies,receivedBytes} from "./print-assert.mjs"
 import {chromium} from "playwright-core";
 import assert from "node:assert/strict";
 const b=await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
-const merchant=await b.newPage(),customer=await b.newPage();
+const merchant=await b.newPage(),customer=await b.newPage(),otherMerchant=await b.newPage(),otherCustomer=await b.newPage();
 const base="http://127.0.0.1:8008";
 try{
- for(const p of [merchant,customer])p.setDefaultTimeout(45000);
+ for(const p of [merchant,customer,otherMerchant,otherCustomer])p.setDefaultTimeout(60000);
  const pass="Test-only-passphrase-2026",email="fictional@example.invalid";
  await merchant.goto(base+"/auth/?account=create");
  await merchant.getByLabel("Fictional shop name").fill("Pilot Print");
@@ -17,6 +17,26 @@ try{
  const merchantPath=await merchant.getByRole("link",{name:"Open pilot merchant"}).getAttribute("href");
  const customerPath=await merchant.getByRole("link",{name:"Open pilot customer"}).getAttribute("href");
  const merchantUrl=new URL(merchantPath,base+"/auth/").href,customerUrl=new URL(customerPath,base+"/auth/").href;
+ // Register a second shop with a distinct key in a separate browser profile.
+ await otherMerchant.goto(base+"/auth/?account=create");
+ await otherMerchant.getByLabel("Fictional shop name").fill("Other Pilot Print");
+ await otherMerchant.getByLabel("Test email ID").fill("other@example.invalid");
+ await otherMerchant.getByLabel("New test passphrase",{exact:true}).fill(pass);
+ await otherMerchant.getByLabel("Confirm test passphrase",{exact:true}).fill(pass);
+ await otherMerchant.getByRole("button",{name:"Create local shop account"}).click();
+ await otherMerchant.getByText("Local shop account created.",{exact:false}).waitFor();
+ const otherMerchantUrl=new URL(await otherMerchant.getByRole("link",{name:"Open pilot merchant"}).getAttribute("href"),base+"/auth/").href;
+ const otherCustomerUrl=new URL(await otherMerchant.getByRole("link",{name:"Open pilot customer"}).getAttribute("href"),base+"/auth/").href;
+ assert.notEqual(otherCustomerUrl,customerUrl);
+ await otherMerchant.goto(otherMerchantUrl);
+ await otherMerchant.getByLabel("Test email ID").fill("other@example.invalid");
+ await otherMerchant.getByLabel("Test passphrase",{exact:true}).fill(pass);
+ await otherMerchant.getByRole("button",{name:"Merchant login"}).click();
+ await otherMerchant.getByText("Shop online · accepting test orders",{exact:true}).waitFor();
+ // A customer for shop A must not pair with online shop B while A is offline.
+ await customer.goto(customerUrl);
+ await customer.locator("#merchant-availability[data-state=offline]").waitFor();
+ assert.equal(await otherMerchant.locator("#peer-orders article").count(),0);
  await merchant.goto(merchantUrl);
  await merchant.getByLabel("Test email ID").fill(email);
  await merchant.getByLabel("Test passphrase",{exact:true}).fill("wrong-test-passphrase");
@@ -25,9 +45,15 @@ try{
  await merchant.getByLabel("Test passphrase",{exact:true}).fill(pass);
  await merchant.getByRole("button",{name:"Merchant login"}).click();
  await merchant.getByText("Shop online · accepting test orders",{exact:true}).waitFor();
- await customer.goto(merchantUrl);
- await customer.getByText("This local merchant account was not created in this browser.",{exact:false}).waitFor();
- await customer.goto(customerUrl);
+ // The original customer page discovers the correct merchant automatically, with no reload or code.
+ await customer.locator("#merchant-availability[data-state=verified]").waitFor();
+ await otherCustomer.goto(otherCustomerUrl);
+ await otherCustomer.locator("#merchant-availability[data-state=verified]").waitFor();
+ // A separate customer browser cannot log in as the merchant.
+ const outsider=await b.newPage();
+ await outsider.goto(merchantUrl);
+ await outsider.getByText("This local merchant account was not created in this browser.",{exact:false}).waitFor();
+ await outsider.close();
  const {PDFDocument,StandardFonts}=await import("pdf-lib");
  const pdf=await PDFDocument.create(),font=await pdf.embedFont(StandardFonts.Helvetica);
  for(let i=1;i<=3;i++)pdf.addPage().drawText("Fictional test page "+i,{x:50,y:700,size:18,font});
@@ -45,6 +71,28 @@ try{
  await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
  await merchant.getByRole("heading",{name:/Received test document token/}).waitFor();
  assert.deepEqual(await receivedBytes(merchant),Buffer.concat([content,second]));
+ assert.equal(await otherMerchant.locator("#peer-orders article").count(),0);
+ // Independent customer B delivers only to B; the customer never enters a pairing code.
+ const bContent=Buffer.from("Synthetic document for shop B only\n");
+ await otherCustomer.locator("#test-file").setInputFiles({name:"shop-b.txt",mimeType:"text/plain",buffer:bContent});
+ await otherCustomer.waitForFunction(()=>document.querySelector("#test-quote")?.textContent.includes("Total: ₹1.00"));
+ await otherCustomer.locator("#test-consent").check();
+ otherMerchant.on("dialog",d=>d.accept());otherCustomer.on("dialog",d=>d.accept());
+ await otherCustomer.getByRole("button",{name:"Submit test order"}).click();
+ await otherCustomer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
+ await otherMerchant.getByRole("heading",{name:/Received test document token/}).waitFor();
+ assert.deepEqual(await receivedBytes(otherMerchant),bContent);
+ assert.deepEqual(await receivedBytes(merchant),Buffer.concat([content,second]));
+ // Verify cryptographic identity fails when a different shop key is presented.
+ const mismatch=await otherMerchant.evaluate(async url=>{
+   const {getShop,signChallenge,verifyShop}=await import("../auth/pilot-identity.js");
+   const own=new URL(location.href).searchParams.get("merchant"),target=new URL(url).searchParams.get("customer");
+   const {savedShop}=await import("../auth/pilot-identity.js");
+   const key=await savedShop(own),nonce=crypto.randomUUID().replaceAll("-","");
+   const signature=await signChallenge(key,nonce);
+   return await verifyShop(target,nonce,key.publicKey,signature);
+ },customerUrl);
+ assert.equal(mismatch,false);
  await merchant.getByRole("button",{name:"Start printing",exact:true}).click();
  await merchant.getByText("Order status: Printing",{exact:true}).waitFor();
  await assertDirectPrint(merchant,onePageCopies(3).map(x=>({...x,sources:[2]})));
@@ -60,5 +108,5 @@ try{
  await merchant.getByRole("heading",{name:"Merchant order queue"}).waitFor();
  assert.equal(await merchant.locator("#peer-orders article").count(),0);
  assert.equal(await merchant.getByRole("button",{name:"Merchant login"}).count(),0);
- console.log("Local shop creation, incorrect login rejection, stable discovery, selected document, token and remembered cleanup passed");
+ console.log("Two-shop isolation, offline auto-discovery recovery, cryptographic identity, multi-document transfer, direct print and remembered cleanup passed");
 }catch(e){for(const [role,p] of [["merchant",merchant],["customer",customer]])console.error(role,(await p.locator("body").innerText()).slice(-2000));throw e;}finally{await b.close();}

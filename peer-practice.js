@@ -4,7 +4,7 @@ import qrcode from "./qr.js";
 import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize,batchManifest,validateBatchManifest,manifestBytes,verifyBatch,mime,maxTestFiles} from "./test-document.js";
 import {preview,printDocument,printInstructions} from "./public/files.js";
 import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
-import {listenShop,findShop} from "./pilot-peer.js";
+import {listenShop,findShop,probeShop} from "./pilot-peer.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -158,10 +158,55 @@ async function init(){
   let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController, privateChannel=false, incomingTest=null, sendingTest=null;
   let selectedFile, selectedManifest, selectionVersion=0, shopController=null, pilotConnection=null;
   const additionalForms=[];
+  let probeController=null,probeTimer=null,probeFailures=0,submitting=false,leaving=false;
+  const availability=document.createElement("p");
+  availability.id="merchant-availability";availability.setAttribute("role","status");availability.setAttribute("aria-live","polite");
+  const showAvailability=(state,message)=>{availability.dataset.state=state;availability.textContent=message;};
+  function stopProbe(){
+    clearTimeout(probeTimer);probeTimer=null;probeController?.abort();probeController=null;
+  }
+  function scheduleProbe(delay){
+    clearTimeout(probeTimer);
+    if(!leaving&&!submitting)probeTimer=setTimeout(()=>void checkMerchant(),delay);
+  }
+  async function checkMerchant(){
+    if(!pilot||merchant||leaving||submitting)return;
+    stopProbe();
+    if(!navigator.onLine){
+      showAvailability("offline","Your device is offline. Rechecking automatically when internet returns.");
+      scheduleProbe(30000);return;
+    }
+    const controller=probeController=new AbortController();
+    showAvailability("checking","Finding the merchant for this customer link…");
+    try{
+      const found=await probeShop(slug,controller.signal);
+      if(controller!==probeController||controller.signal.aborted)return;
+      probeFailures=0;
+      showAvailability(found.available?"verified":"busy",found.available?"Correct merchant verified · online":"Correct merchant verified · currently receiving another order");
+      scheduleProbe(30000);
+    }catch(e){
+      if(controller!==probeController||controller.signal.aborted)return;
+      if(/identity verification/.test(e.message)){
+        showAvailability("rejected","Merchant identity could not be verified. No documents will be sent to that connection.");
+        return;
+      }
+      probeFailures++;
+      showAvailability("offline","This merchant is currently unavailable. Rechecking automatically; another shop will never be used.");
+      scheduleProbe(Math.min(30000,5000*2**Math.min(probeFailures-1,3)));
+    }
+  }
+  function resumeDiscovery(){
+    submitting=false;
+    if(pilot&&!merchant&&!leaving)scheduleProbe(1000);
+  }
   if(pilot){
     section.querySelector("h2").textContent=merchant?"Merchant order queue":"Send a print test order";
     section.querySelector("p").textContent=merchant?"Stay online to receive non-sensitive test documents at this shop's permanent customer link.":"Select a non-sensitive test document, customize and submit. The merchant must be online and approve it.";
     for(const label of section.querySelectorAll("label"))label.hidden=true;
+    if(!merchant){
+      section.querySelector("h2").after(availability);
+      showAvailability("checking","Finding the merchant for this customer link…");
+    }
   }
   const testBox=document.createElement("section");
   testBox.innerHTML=merchant
@@ -288,7 +333,11 @@ async function init(){
   function bind(dc,verifiedInvitation=false){
     channel=dc;privateChannel=verifiedInvitation;dc.binaryType="arraybuffer";
     dc.onopen=()=>status(merchant?"Connected. Waiting for sample.":"Connected. Send the sample document.");
-    dc.onclose=()=>{if(channel!==dc)return;if(!received)status(pilot?"Connection closed. Submit again when the shop is online.":"Connection closed. Exchange fresh codes to retry.");};
+    dc.onclose=()=>{
+      if(channel!==dc)return;
+      if(!received)status(pilot?"Connection closed before verified receipt. Submit again when this shop is online.":"Connection closed. Exchange fresh codes to retry.");
+      if(pilot&&!merchant)resumeDiscovery();
+    };
     dc.onerror=()=>status("Data channel error. Exchange fresh connection codes.");
     let chain=Promise.resolve();
     dc.onmessage=e=>{
@@ -317,7 +366,9 @@ async function init(){
           }
           if(privateChannel && !merchant && message.type==="test-decline"){
             if(message.id!==sendingTest?.id)throw Error("Invalid decline");
-            sendingTest=null;sent=false;status("Merchant declined the test document.");return;
+            sendingTest=null;sent=false;status("Merchant declined the test document.");
+            if(pilot){dc.close();resumeDiscovery();}
+            return;
           }
           if(merchant){
             if(expected || message.type!=="sample" || !/^[a-f0-9-]{36}$/.test(message.id) || message.slug!==slug || message.bytes!==sample.byteLength || message.sha!==await sha(sample))throw Error("Invalid practice sample");
@@ -326,7 +377,7 @@ async function init(){
             if(!sent || message.type!=="receipt" || message.id!==ticket || !/^\d{4}-\d{2}-\d{2}-\d{3,}$/.test(message.token))throw Error("Invalid receipt");
             if(sendingTest && (message.total!==sendingTest.manifest.total||sendingTest.offset!==sendingTest.file.size))throw Error("Invalid test receipt");
             received=true;status("Verified delivery acknowledged by merchant. Practice token "+message.token);
-            if(pilot)setTimeout(()=>{if(channel===dc)dc.close();},250);
+            if(pilot)setTimeout(()=>{if(channel===dc){dc.close();resumeDiscovery();}},250);
           }
         }else{
           if(privateChannel && merchant && incomingTest){
@@ -387,6 +438,13 @@ async function init(){
       action("Log out",async()=>{shopController?.abort();reset();await logoutShop(slug);location.reload();});
       const link=new URL(location.href);link.search="?customer="+slug;link.hash="";
       const a=document.createElement("a");a.href=link.href;a.textContent="Permanent customer link";get("buttons").append(a);
+      const qrPanel=document.createElement("details");qrPanel.innerHTML="<summary>Customer QR and link</summary>";
+      const qr=qrcode(0,"M");qr.addData(link.href);qr.make();
+      const image=new Image();image.src=qr.createDataURL(5);image.width=220;image.alt="Permanent customer QR for "+identity.name;
+      const copy=document.createElement("button");copy.type="button";copy.textContent="Copy customer link";
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(link.href);copy.textContent="Copied";}catch{prompt("Copy customer link",link.href);}};
+      qrPanel.append(image,document.createElement("br"),copy);
+      section.append(qrPanel);
       void start().catch(e=>status(e.message));
     }
     render().catch(e=>status(e.message));
@@ -406,17 +464,21 @@ async function init(){
     const sendTest=document.createElement("button");sendTest.type="button";sendTest.textContent=pilot?"Submit test order":"Submit test document";testBox.append(sendTest);
     sendTest.onclick=async()=>{
       sendTest.disabled=true;
+      let started=false;
       try{
         if(!testBox.querySelector("#test-consent").checked||!selectedManifest||!selectedFile)throw Error("Choose a test file and confirm it contains no private data.");
         const manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
         if(!confirm("Submit "+(manifest.files?.length||1)+" document(s) for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
         if(pilot){
-          if(sent&&!received&&channel?.readyState==="open")throw Error("An order is still being transferred.");
+          if(submitting||(sent&&!received&&channel?.readyState==="open"))throw Error("An order is still being transferred.");
+          submitting=true;started=true;stopProbe();
+          showAvailability("checking","Connecting to the verified merchant for this customer link…");
           pilotConnection?.abort();reset();
           const controller=pilotConnection=new AbortController();
           const connection=await findShop(slug,controller.signal,status);
           if(controller.signal.aborted){connection.close();throw Error("Connection cancelled");}
           bind(connection,true);
+          showAvailability("verified","Correct merchant verified · connected for this order");
         }else{
           if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
           if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
@@ -425,7 +487,14 @@ async function init(){
         sendingTest={id,file,manifest,offset:0};ticket=id;sent=true;
         dc.send(JSON.stringify({type:"test-offer",id,slug,manifest}));
         status("Waiting for merchant approval.");
-      }catch(e){status(e.message);}finally{sendTest.disabled=false;}
+      }catch(e){
+        status(e.message);
+        if(started){
+          pilotConnection?.abort();reset();status(e.message);
+          if(/identity verification/.test(e.message))showAvailability("rejected","Merchant identity could not be verified. No documents were sent.");
+          resumeDiscovery();
+        }
+      }finally{sendTest.disabled=false;}
     };
     if(!pilot)action("Send sample document",async()=>{
       if(channel?.readyState!=="open")throw Error("Connect to the merchant first.");
@@ -436,7 +505,15 @@ async function init(){
     });
   }
   if(pilot){
-    window.addEventListener("pagehide",()=>{shopController?.abort();pilotConnection?.abort();channel?.close();});
+    if(!merchant){
+      void checkMerchant();
+      window.addEventListener("online",()=>void checkMerchant());
+      window.addEventListener("offline",()=>{
+        stopProbe();showAvailability("offline","Your device is offline. Rechecking automatically when internet returns.");
+      });
+    }
+    window.addEventListener("pagehide",()=>{leaving=true;stopProbe();shopController?.abort();pilotConnection?.abort();channel?.close();});
+    window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
     return;
   }
   action("Copy my connection code",async()=>{
