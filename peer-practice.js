@@ -1,6 +1,8 @@
 import { defaults, quote } from "./public/pricing.js";
 import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
 import qrcode from "./qr.js";
+import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize} from "./test-document.js";
+import {preview} from "./public/files.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -19,7 +21,7 @@ const db = () => new Promise((resolve,reject)=>{
   req.onsuccess=()=>resolve(req.result);
   req.onerror=()=>reject(req.error);
 });
-async function storeOrder(id, settings, bytes) {
+async function storeOrder(id, settings, bytes, manifest=null) {
   const database = await db();
   try {
     return await new Promise((resolve,reject)=>{
@@ -32,7 +34,7 @@ async function storeOrder(id, settings, bytes) {
       lookup.onsuccess=()=>{
         if(lookup.result){
           result=lookup.result;
-          if(result.slug!==slug||price(result.settings)!==price(settings)||
+          if(result.slug!==slug||JSON.stringify(result.manifest||null)!==JSON.stringify(manifest)||
             JSON.stringify(result.settings)!==JSON.stringify(settings))tx.abort();
           return;
         }
@@ -41,7 +43,7 @@ async function storeOrder(id, settings, bytes) {
           const n=(count.result || 0)+1;
           counters.put(n,key);
           result={id,slug,date,token:date+"-"+String(n).padStart(3,"0"),settings,
-            document:new Blob([bytes],{type:"text/plain"}),created:Date.now()};
+            document:manifest?bytes:new Blob([bytes],{type:"text/plain"}),manifest,created:Date.now()};
           orders.add(result);
         };
       };
@@ -99,7 +101,33 @@ function init(){
   section.innerHTML='<h2>Browser-to-browser transfer lab</h2><p>Educational test only. Sends a built-in sample text document, not your files. Exchange the connection codes privately with the other test device. A direct connection may fail on restricted networks. No real login, orders or payments.</p><label><input type="checkbox" id="peer-stun"> Use Google public STUN (optional; sends connection discovery requests to Google)</label><label>Received connection code<textarea id="peer-in" rows="3" maxlength="30000" autocomplete="off" spellcheck="false"></textarea></label><label>My connection code<textarea id="peer-out" rows="3" readonly></textarea></label><div class="row" id="peer-buttons"></div><p id="peer-status" role="status" aria-live="polite">Not connected.</p><div id="peer-orders"></div>';
   document.querySelector("main").append(section);
   const get=id=>section.querySelector("#peer-"+id), status=s=>get("status").textContent=s;
-  let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController;
+  let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController, privateChannel=false, incomingTest=null, sendingTest=null;
+  let selectedFile, selectedManifest, selectionVersion=0;
+  const testBox=document.createElement("section");
+  testBox.innerHTML=merchant
+    ? '<h3>Private test document orders</h3><p>Use an approved PeerJS invitation. Only non-sensitive test documents; no real shop transactions or account authentication.</p>'
+    : '<h3>Send a selected test document</h3><p>For non-commercial testing only. Choose a file you created for testing, with no personal or confidential information. TXT, PNG, JPG, WebP; 1 MiB maximum. PDF is supported by the full hosted application.</p><label>Test document<input id="test-file" type="file" accept=".txt,.png,.jpg,.jpeg,.webp"></label><label><input id="test-consent" type="checkbox"> This file contains no personal or confidential information</label><output id="test-quote" aria-live="polite"></output>';
+  section.append(testBox);
+  function testOptions(){
+    const f=Object.fromEntries(new FormData(document.querySelector("#body form")));
+    return {copies:Number(f.copies),range:f.range||"",mode:f.mode,mixed:"",size:"A4",nup:Number(f.nup),orientation:"auto",paper:"plain",finish:"none",binding:f.binding};
+  }
+  async function updateTestQuote(){
+    const v=++selectionVersion;
+    selectedFile=testBox.querySelector("#test-file").files[0];selectedManifest=null;
+    const output=testBox.querySelector("#test-quote");
+    if(!selectedFile){output.textContent="Choose a test file.";return;}
+    try{
+      const manifest=await describeTestFile(selectedFile,testOptions());
+      if(v!==selectionVersion)return;
+      selectedManifest=manifest;
+      output.textContent=manifest.name+" · "+manifest.item.count+" actual source pages · ₹"+(manifest.total/100).toFixed(2);
+    }catch(e){if(v===selectionVersion)output.textContent=e.message;}
+  }
+  if(!merchant){
+    testBox.querySelector("#test-file").addEventListener("change",updateTestQuote);
+    document.querySelector("#body form").addEventListener("input",()=>{if(selectedFile)void updateTestQuote();});
+  }
   const action=(label,fn)=>{
     const b=document.createElement("button");b.type="button";b.textContent=label;get("buttons").append(b);
     b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status(e.message);}finally{b.disabled=false;}};
@@ -110,14 +138,25 @@ function init(){
     const el=get("orders");el.replaceChildren();
     for(const order of (await stored()).sort((a,b)=>b.created-a.created)){
       const row=document.createElement("article"), title=document.createElement("h3");
-      title.textContent="Received practice token "+order.token;
-      const detail=document.createElement("p");detail.textContent="Verified sample document · ₹"+(price(order.settings)/100).toFixed(2);
-      const download=document.createElement("button");download.textContent="Download verified sample";
-      download.onclick=()=>{const url=URL.createObjectURL(order.document);const a=document.createElement("a");a.href=url;a.download="smart-print-sample.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};
-      row.append(title,detail,download);el.append(row);
+      title.textContent=(order.manifest?"Received test document token ":"Received practice token ")+order.token;
+      const detail=document.createElement("p");
+      detail.textContent=order.manifest
+        ? order.manifest.name+" · "+order.manifest.item.count+" pages · "+order.manifest.item.copies+" copies · "+order.manifest.item.mode+" · "+order.manifest.item.binding+" · "+order.manifest.item.nup+" pages per side · ₹"+(order.manifest.total/100).toFixed(2)
+        : "Verified sample document · ₹"+(price(order.settings)/100).toFixed(2);
+      const download=document.createElement("button");download.textContent=order.manifest?"Download verified test document":"Download verified sample";
+      download.onclick=()=>{const url=URL.createObjectURL(order.document);const a=document.createElement("a");a.href=url;a.download=order.manifest?.name||"smart-print-sample.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};
+      row.append(title,detail,download);
+      if(order.manifest){
+        const b=document.createElement("button");b.textContent="Preview test document";
+        b.onclick=()=>preview(order.document,order.manifest.item).catch(e=>status(e.message));
+        const hint=document.createElement("p");hint.textContent="For physical printing, download and apply these settings in your printer dialog.";
+        row.append(b,hint);
+      }
+      el.append(row);
     }
   }
   function reset(){
+    privateChannel=false;incomingTest=null;sendingTest=null;
     if(cloudController){cloudController.abort();cloudController=null;}
     section.querySelector("#cloud-qr")?.replaceChildren();
     if(signalSocket){signalSocket.onclose=null;signalSocket.close();signalSocket=null;}
@@ -127,8 +166,8 @@ function init(){
     previousPc?.close();expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
   }
-  function bind(dc){
-    channel=dc;dc.binaryType="arraybuffer";
+  function bind(dc,verifiedInvitation=false){
+    channel=dc;privateChannel=verifiedInvitation;dc.binaryType="arraybuffer";
     dc.onopen=()=>status(merchant?"Connected. Waiting for sample.":"Connected. Send the sample document.");
     dc.onclose=()=>{if(!received)status("Connection closed. Exchange fresh codes to retry.");};
     dc.onerror=()=>status("Data channel error. Exchange fresh connection codes.");
@@ -137,16 +176,54 @@ function init(){
       chain=chain.then(async()=>{
         if(channel!==dc)return;
         if(typeof e.data==="string"){
-          if(e.data.length>2048)throw Error("Invalid message");
+          if(e.data.length>4096)throw Error("Invalid message");
           const message=JSON.parse(e.data);
+          if(privateChannel && message.type==="test-offer" && merchant){
+            if(expected||incomingTest||received||!/^[-a-f0-9]{36}$/.test(message.id)||message.slug!==slug)throw Error("Invalid test order");
+            const manifest=validateTestManifest(message.manifest);
+            if(!confirm("Receive non-sensitive test document "+manifest.name+" for ₹"+(manifest.total/100).toFixed(2)+"?")){dc.send(JSON.stringify({type:"test-decline",id:message.id}));return;}
+            if(channel!==dc)return;
+            incomingTest={id:message.id,manifest,parts:[],offset:0};
+            dc.send(JSON.stringify({type:"test-next",id:message.id,offset:0}));
+            return;
+          }
+          if(privateChannel && !merchant && message.type==="test-next"){
+            const job=sendingTest;
+            if(!job||message.id!==job.id||message.offset!==job.offset||job.offset>=job.file.size)throw Error("Invalid transfer checkpoint");
+            const frame=await job.file.slice(job.offset,job.offset+frameSize).arrayBuffer();
+            if(channel!==dc||sendingTest!==job)return;
+            job.offset+=frame.byteLength;
+            dc.send(frame);status("Sending test document "+Math.floor(job.offset/job.file.size*100)+"% · awaiting verified receipt");
+            return;
+          }
+          if(privateChannel && !merchant && message.type==="test-decline"){
+            if(message.id!==sendingTest?.id)throw Error("Invalid decline");
+            sendingTest=null;sent=false;status("Merchant declined the test document.");return;
+          }
           if(merchant){
             if(expected || message.type!=="sample" || !/^[a-f0-9-]{36}$/.test(message.id) || message.slug!==slug || message.bytes!==sample.byteLength || message.sha!==await sha(sample))throw Error("Invalid practice sample");
             price(message.settings);expected=message;
           }else{
             if(!sent || message.type!=="receipt" || message.id!==ticket || !/^\d{4}-\d{2}-\d{2}-\d{3,}$/.test(message.token))throw Error("Invalid receipt");
+            if(sendingTest && (message.total!==sendingTest.manifest.total||sendingTest.offset!==sendingTest.file.size))throw Error("Invalid test receipt");
             received=true;status("Verified delivery acknowledged by merchant. Practice token "+message.token);
           }
         }else{
+          if(privateChannel && merchant && incomingTest){
+            const job=incomingTest;
+            if(received||!(e.data instanceof ArrayBuffer)||e.data.byteLength!==Math.min(frameSize,job.manifest.item.bytes-job.offset))throw Error("Invalid test file chunk");
+            job.parts.push(e.data);job.offset+=e.data.byteLength;
+            if(job.offset<job.manifest.item.bytes){
+              dc.send(JSON.stringify({type:"test-next",id:job.id,offset:job.offset}));return;
+            }
+            const blob=await verifyTestFile(job.manifest,job.parts);
+            if(channel!==dc)return;
+            const order=await storeOrder(job.id,null,blob,job.manifest);
+            if(channel!==dc)return;
+            incomingTest=null;received=true;
+            dc.send(JSON.stringify({type:"receipt",id:job.id,token:order.token,total:job.manifest.total}));
+            status("Verified test document stored. Practice token "+order.token);await render();return;
+          }
           if(!merchant || !expected || received || !(e.data instanceof ArrayBuffer) || e.data.byteLength!==sample.byteLength || await sha(e.data)!==expected.sha)throw Error("Sample integrity check failed");
           const order=await storeOrder(expected.id,expected.settings,e.data);
           if(channel!==dc)return;
@@ -188,6 +265,21 @@ function init(){
       await pc.setRemoteDescription(decode(get("in").value,"answer"));
       if(channel?.readyState!=="open")status("Connecting…");
     });
+    const sendTest=document.createElement("button");sendTest.type="button";sendTest.textContent="Submit test document";testBox.append(sendTest);
+    sendTest.onclick=async()=>{
+      sendTest.disabled=true;
+      try{
+        if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
+        if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
+        if(!testBox.querySelector("#test-consent").checked||!selectedManifest||!selectedFile)throw Error("Choose a test file and confirm it contains no private data.");
+        const dc=channel, manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
+        if(!confirm("Submit this test order for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
+        if(channel!==dc)throw Error("Connection changed. Reconnect first.");
+        sendingTest={id,file,manifest,offset:0};ticket=id;sent=true;
+        dc.send(JSON.stringify({type:"test-offer",id,slug,manifest}));
+        status("Waiting for merchant approval.");
+      }catch(e){status(e.message);}finally{sendTest.disabled=false;}
+    };
     action("Send sample document",async()=>{
       if(channel?.readyState!=="open")throw Error("Connect to the merchant first.");
       if(sent)throw Error("Sample already sent. Reset to start another test.");
@@ -293,7 +385,7 @@ function init(){
         }else if(merchant)cloudBox.querySelector("#cloud-qr").replaceChildren();
       }},
       approve:()=>confirm("Approve this invited practice customer? No personal files are accepted."),
-      onReady:dc=>{if(!controller.signal.aborted){bind(dc);cloudInfo.textContent="Private connection verified.";cloudBox.querySelector("#cloud-qr").replaceChildren();}}
+      onReady:dc=>{if(!controller.signal.aborted){bind(dc,true);cloudInfo.textContent="Private connection verified.";cloudBox.querySelector("#cloud-qr").replaceChildren();}}
     });
   });
   if(merchant)cloudButton("Copy customer invitation link",async()=>{

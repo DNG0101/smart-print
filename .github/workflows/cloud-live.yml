@@ -5,6 +5,7 @@ on:
     paths:
       - 'cloud-pair.js'
       - 'peer-practice.js'
+      - 'test-document.js'
       - 'vendor/**'
       - 'tests/cloud-live.mjs'
       - '.github/workflows/cloud-live.yml'
