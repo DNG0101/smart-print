@@ -1,0 +1,40 @@
+# Run with docker compose up -d --build on a host you control.
+# Set private variables in .env (see .env.example and README).
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      BIND_PUBLIC: "1"
+      DB: /data/private.sqlite
+      PORT: "3100"
+      ORIGIN: https://${PRINT_DOMAIN:?Set PRINT_DOMAIN in .env}
+    volumes:
+      - print_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      PRINT_DOMAIN: ${PRINT_DOMAIN:?Set PRINT_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.container:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  print_data:
+  caddy_data:
+  caddy_config:

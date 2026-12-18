@@ -219,17 +219,19 @@ function api(op, b, req, res) {
     );
     if (op === "status") {
       check(transitions[j.status]?.includes(b.status), "Invalid order change");
-      if (b.status === "Printing")
-        check(
-          j.receiver === u.device,
-          "Use the receiving device",
+      if (b.status === "Printing") {
+        check(j.receiver === u.device || b.local === true, "Use the receiving device or confirm local file access");
+        run(
+          "update jobs set status=?,updated=?,receiver=?,revision=revision+1 where id=?",
+          b.status, now, u.device, j.id,
         );
-      run(
-        "update jobs set status=?,updated=?,revision=revision+1 where id=?",
-        b.status,
-        now,
-        j.id,
-      );
+      } else
+        run(
+          "update jobs set status=?,updated=?,revision=revision+1 where id=?",
+          b.status,
+          now,
+          j.id,
+        );
       if (b.status === "Cancelled") closeRoom(j.id);
     } else if (op === "payment") {
       check(

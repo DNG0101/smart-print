@@ -902,13 +902,21 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
           el,
           label,
           async () => {
-            if (confirm(label + "?"))
-              await change("status", { status, local: available });
+            if (!confirm(label + "?")) return;
+            if (status === "Printing" && j.receiver !== user.device) {
+              if (!available || !confirm("This session differs from the original receiving session. Verify that this browser has every document and that another counter is not printing it. Take over this order?")) return;
+              for (const [i, item] of j.quote.items.entries()) {
+                const blob = await read(root + j.id + ":file:" + i);
+                if (!blob || (await inspect(blob, item.kind)).sha !== item.sha)
+                  throw Error("Local file missing or damaged. Ask the customer to resend.");
+              }
+            }
+            await change("status", { status, local: available });
           },
           true,
         );
       if (j.status === "Delivered") step("Accept order", "Accepted");
-      if (["Delivered", "Accepted"].includes(j.status) && available && j.receiver === user.device)
+      if (["Delivered", "Accepted"].includes(j.status) && available)
         step("Start printing", "Printing");
       if (j.status === "Printing") {
         step("Confirm printed · Ready", "Ready");
@@ -916,7 +924,7 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
       }
       if (j.status === "Ready") {
         step("Confirm collection", "Collected");
-        if (available && j.receiver === user.device) step("Reprint", "Printing");
+        if (available) step("Reprint", "Printing");
       }
       if (["Pending", "Delivered", "Accepted"].includes(j.status))
         step("Reject order", "Cancelled");
