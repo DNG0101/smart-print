@@ -5,6 +5,7 @@ import {
   check,
   shop,
   session,
+  renewSession,
   db,
   run,
   one,
@@ -64,7 +65,15 @@ function allocate(tenant) {
   );
   return prices(tenant).rates.prefix + day + "-" + String(n).padStart(3, "0");
 }
-function api(op, b, req) {
+function available(tenant, now) {
+  const devices = online.get(tenant);
+  if (!devices) return false;
+  for (const [device, seen] of devices)
+    if (seen <= now - 30000) devices.delete(device);
+  if (!devices.size) online.delete(tenant);
+  return devices.size > 0;
+}
+function api(op, b, req, res) {
   if (op === "health") return one("select 1 as version");
   const s = shop(b.slug),
     p = prices(s.id),
@@ -73,7 +82,7 @@ function api(op, b, req) {
     return {
       ...s,
       ...p,
-      online: online.get(s.id) > now - 30000,
+      online: available(s.id, now),
       ice: process.env.STUN || "",
     };
   const j = b.id ? get(b.id) : null;
@@ -159,7 +168,15 @@ function api(op, b, req) {
     return prices(u.id);
   }
   if (op === "queue") {
-    if (b.receive) online.set(s.id, now);
+    renewSession(req, res, u);
+    if (b.receive === true) {
+      const devices = online.get(s.id) || new Map();
+      devices.set(u.device, now);
+      online.set(s.id, devices);
+    } else if (b.receive === false) {
+      online.get(s.id)?.delete(u.device);
+    }
+    available(s.id, now);
     return all(
       "select * from jobs where tenant=? and (status not in ('Collected','Cancelled','Expired') or updated>?) order by created desc",
       u.id,
@@ -350,6 +367,7 @@ server.on("upgrade", (req, sock, head) => {
 });
 setInterval(() => {
   const now = Date.now();
+  for (const tenant of online.keys()) available(tenant, now);
   run(
     "update jobs set status='Expired',updated=? where status='Pending' and created<?",
     now,

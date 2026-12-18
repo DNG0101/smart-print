@@ -189,13 +189,29 @@ export function connect({
     while (i < items.length) {
       const f = items[i];
       if (await read(base + "file:" + i)) {
+        // A crash can occur between committing the complete blob and removing
+        // the temporary chunks. Clean those chunks before advancing.
+        await remove(tmp());
         bytes += f.bytes;
         i++;
         continue;
       }
-      offset = (await keys(tmp())).length * chunk;
+      const prefix = tmp();
+      const saved = await keys(prefix);
+      const expected = Math.ceil(f.bytes / chunk);
+      if (
+        saved.length > expected ||
+        saved.some((k, n) => k !== prefix + String(n * chunk).padStart(9, "0"))
+      ) {
+        // Never resume past a missing or out-of-order checkpoint.
+        await remove(prefix);
+        offset = 0;
+      } else {
+        offset = saved.length * chunk;
+      }
       if (offset >= f.bytes) {
         await complete();
+        bytes += f.bytes;
         continue;
       }
       bytes += offset;

@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { defaults, quote, pages } from "../public/pricing.js";
 process.env.DB = ":memory:";
 const { server } = await import("../server.js");
-const { start, origin, hash } = await import("../../auth/server.js");
+const { start, origin, hash, run } = await import("../../auth/server.js");
 const f = {
   bytes: 5,
   sha: hash("hello"),
@@ -59,6 +59,7 @@ test("shop boundaries, immutable quotes, scoped tickets and concurrent acknowled
       email: i + "@example.invalid",
       name: "Blue Print",
       password: randomUUID(),
+      remember: true,
     };
     await call("auth/create", b);
     return call("auth/login", b);
@@ -69,6 +70,24 @@ test("shop boundaries, immutable quotes, scoped tickets and concurrent acknowled
   await call("print/queue", { slug }, b, 401);
   await call("print/queue", { slug: "blue-print-2" }, a, 401);
   await call("print/queue", { slug }, "", 401);
+  await call("print/queue", { slug, receive: true }, a);
+  assert.equal((await call("print/shop", { slug })).online, true);
+  await call("print/queue", { slug, receive: false }, a);
+  assert.equal((await call("print/shop", { slug })).online, false);
+  const profile = await call("auth/me", {}, a);
+  const nearExpiry = Date.now() + 60_000;
+  run("update sessions set expires=? where device=?", nearExpiry, profile.device);
+  const refreshed = await fetch(origin + "/api/v1/print/queue", {
+    method: "POST",
+    headers: { origin, "content-type": "application/json", cookie: a },
+    body: JSON.stringify({ slug, receive: true }),
+  });
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.headers.get("set-cookie").split(";")[0], a);
+  await refreshed.json();
+  const renewed = await call("auth/me", {}, a);
+  assert.equal(renewed.device, profile.device);
+  assert(renewed.sessions.find((s) => s.device === profile.device).expires > nearExpiry);
   const create = () => ({
     id: randomUUID(),
     secret: randomBytes(32).toString("hex"),
