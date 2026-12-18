@@ -79,8 +79,14 @@ Both Actions workflows check the paired repositories on push and pull request. M
 
 The public [walkthrough](https://dng0101.github.io/auth/) and [quote demo](https://dng0101.github.io/smart-print/) use only sample data. The full application runs under a separate HTTPS origin.
 
-1. Deploy this repository's Dockerfile as a single service. It builds the matching auth revision pinned by AUTH_REV. Update that pin after testing a new auth version. No third repository is required.
+1. Deploy this repository's Dockerfile as a single service. It builds the matching auth revision pinned by IDENTITY_COMMIT. Update that pin after testing a new auth version. No third repository is required.
 2. Mount a persistent volume at /data, writable by uid 1000. Back up the volume and test restoration. Do not start a live shop on ephemeral storage.
 3. Set ORIGIN to the full public HTTPS origin without a trailing slash. Set MAIL_FROM to a verified sender and configure RESEND_API_KEY in the hosting provider's private variables, or SMTP_URL for hosts with SMTP support. Set ADMIN_EMAIL to the lowercase verified owner email. Keep secrets out of Git and build arguments.
 4. Route HTTPS and WebSockets to the application port. Preserve Host, overwrite X-Real-IP and prevent direct ingress to the container. GET /healthz should return ok. Verify a real email link, merchant login and a synthetic cross-device order before advertising any shop.
 5. Use the hosted /auth/ page and the QR codes generated there. The GitHub Pages preview never forwards credentials or documents.
+
+### GitHub-only demo
+
+GitHub Pages publishes index.html from main in both projects. The sample calculator uses public/pricing.js. Its QR codes encode only the example settings in the link fragment. The receiving browser recalculates the amount and asks before adding a sample to its local queue. Each tab has independent, temporary state. This is an educational simulation without authentication, document uploads, payments or real order delivery.
+
+QR encoding uses qrcode-generator 1.4.4 by Kazuhiko Arase (MIT), vendored as qr.js with an ES module export. No third-party QR service is called.

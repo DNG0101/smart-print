@@ -14,6 +14,61 @@ const currency = (n) =>
     n / 100,
   );
 const statuses = ["In demo queue", "Printing", "Ready for pickup", "Collected"];
+import qrcode from "./qr.js";
+function calculate(f) {
+  const result = quote(
+    [
+      {
+        ...f,
+        kind: "pdf",
+        bytes: 1,
+        sha: "0".repeat(64),
+        orientation: "auto",
+        size: "A4",
+        paper: "plain",
+        finish: "none",
+        mixed: "",
+      },
+    ],
+    defaults,
+  );
+  const summary =
+    result.sides +
+    " sides · " +
+    result.sheets +
+    " sheets · " +
+    f.copies +
+    " copies · " +
+    (f.mode === "bw" ? "Black and white" : "Colour");
+
+  return { result, summary };
+}
+function addQR(el, url, label) {
+  const qr = qrcode(0, "M");
+  qr.addData(url);
+  qr.make();
+  const image = new Image();
+  image.src = qr.createDataURL(5);
+  image.alt = label;
+  image.width = 220;
+  const title = document.createElement("p");
+  title.textContent = label;
+  const copy = document.createElement("button");
+  copy.textContent = "Copy demo link";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      copy.textContent = "Copied";
+    } catch {
+      prompt("Copy demo link", url);
+    }
+  };
+  const save = document.createElement("a");
+  save.download = "smart-print-demo.gif";
+  save.href = image.src;
+  save.textContent = "Save QR";
+  el.append(title, image, document.createElement("br"), copy, save);
+}
 function display() {
   if (
     !shops.has(slug) ||
@@ -34,7 +89,62 @@ function display() {
   }
   if (merchant) {
     body.innerHTML = "<h2>Merchant queue</h2>";
-    if (!jobs.length)
+    const code = location.hash.slice(1);
+    if (code) {
+      const box = document.createElement("section");
+      body.append(box);
+      try {
+        const fields = new URLSearchParams(code);
+        if (code.length > 1800 || fields.size !== 6) throw Error();
+        const f = {
+          count: Number(fields.get("count")),
+          copies: Number(fields.get("copies")),
+          nup: Number(fields.get("nup")),
+          range: fields.get("range"),
+          binding: fields.get("binding"),
+          mode: fields.get("mode"),
+        };
+        if (
+          !["bw", "colour"].includes(f.mode) ||
+          !["long", "single"].includes(f.binding)
+        )
+          throw Error();
+        const { summary, result } = calculate(f);
+        const desc = document.createElement("p");
+        desc.textContent =
+          "Shared sample · " +
+          summary +
+          " · " +
+          currency(result.total) +
+          " · Pages " +
+          (f.range || "All") +
+          " · " +
+          f.nup +
+          " per side";
+        const accept = document.createElement("button");
+        accept.className = "primary";
+        accept.textContent = "Add shared sample to this queue";
+        accept.onclick = () => {
+          jobs.push({
+            summary,
+            total: result.total,
+            number: jobs.length + 1,
+            step: 0,
+          });
+          save();
+          history.replaceState(null, "", location.pathname + location.search);
+          display();
+        };
+        box.append(desc, accept);
+      } catch {
+        box.textContent = "Invalid sample quote. Request a fresh demo link.";
+      }
+    }
+    const counter = document.createElement("details");
+    counter.innerHTML = "<summary>Customer demo QR</summary>";
+    addQR(counter, change.href, "Scan to try the customer view");
+    body.append(counter);
+    if (!jobs.length && !code)
       body.innerHTML +=
         '<section>No sample orders yet. <a href="?customer=' +
         slug +
@@ -82,33 +192,19 @@ function display() {
   let current;
   function update() {
     current = null;
+    $("#handoff").replaceChildren();
     try {
       const f = Object.fromEntries(new FormData(form));
       for (const k of ["count", "copies", "nup"]) f[k] = Number(f[k]);
-      const result = quote(
-        [
-          {
-            ...f,
-            kind: "pdf",
-            bytes: 1,
-            sha: "0".repeat(64),
-            orientation: "auto",
-            size: "A4",
-            paper: "plain",
-            finish: "none",
-            mixed: "",
-          },
-        ],
-        defaults,
+      const { summary, result } = calculate(f);
+      const dest = new URL(change.href, location.href);
+      dest.hash = new URLSearchParams(f);
+      $("#handoff").replaceChildren();
+      addQR(
+        $("#handoff"),
+        dest.href,
+        "Scan on another device to review this sample quote",
       );
-      const summary =
-        result.sides +
-        " sides · " +
-        result.sheets +
-        " sheets · " +
-        f.copies +
-        " copies · " +
-        (f.mode === "bw" ? "Black and white" : "Colour");
       $("#quantity").textContent = summary;
       $("#amount").textContent = currency(result.total);
       current = {
@@ -134,6 +230,7 @@ function display() {
   };
   update();
 }
+window.addEventListener("hashchange", display);
 try {
   display();
 } catch {
