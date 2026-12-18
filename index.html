@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Smart Print · Try the print workflow</title>
+    <link rel="stylesheet" href="../auth/public/style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="../auth/">◩ Smart Print</a>
+      <nav>
+        <a href="../auth/?account=existing">Sample shops</a
+        ><a id="switch" href="./">Change view</a>
+      </nav>
+    </header>
+    <main>
+      <span class="tag">DEMO · SAMPLE DATA ONLY</span>
+      <h1 id="shop">Smart Print</h1>
+      <p id="notice">
+        No documents are uploaded. Sample orders stay in this browser for this
+        tab’s session.
+      </p>
+      <div id="body"></div>
+      <output role="alert"></output>
+      <template id="customer">
+        <div class="grid">
+          <section>
+            <h2>Price a sample document</h2>
+            <p>Black and white ₹1 or colour ₹5 per side on A4 paper.</p>
+            <form>
+              <label
+                >Document pages<input
+                  type="number"
+                  min="1"
+                  max="1000"
+                  required
+                  value="10"
+                  name="count"
+              /></label>
+              <label
+                >Pages to print<input
+                  name="range"
+                  maxlength="500"
+                  placeholder="All pages or 1,3-5"
+              /></label>
+              <div class="row">
+                <label
+                  >Copies<input
+                    name="copies"
+                    type="number"
+                    min="1"
+                    max="100"
+                    required
+                    value="2"
+                /></label>
+                <label
+                  >Ink<select name="mode">
+                    <option value="bw">Black and white</option>
+                    <option value="colour">Colour</option>
+                  </select></label
+                >
+              </div>
+              <label
+                >Sides<select name="binding">
+                  <option value="single">Single-sided</option>
+                  <option value="long">Double-sided</option>
+                </select></label
+              >
+              <label
+                >Pages per side<select name="nup">
+                  <option>1</option>
+                  <option>2</option>
+                  <option>4</option>
+                </select></label
+              >
+            </form>
+          </section>
+          <section>
+            <h2>Sample quote</h2>
+            <p id="quantity"></p>
+            <h1 id="amount"></h1>
+            <p>Duplex saves sheets. The charge is per printed side.</p>
+            <button class="primary" id="add">Add to demo queue →</button>
+            <p id="status" aria-live="polite"></p>
+          </section>
+        </div>
+      </template>
+    </main>
+    <footer>
+      Educational preview ·
+      <a href="https://github.com/DNG0101/smart-print#local-launch"
+        >Full app setup</a
+      >
+    </footer>
+    <script type="module" src="./demo.js"></script>
+  </body>
+</html>

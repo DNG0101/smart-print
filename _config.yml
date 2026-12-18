@@ -1,0 +1,1 @@
+exclude: [README.md, VALIDATION.md, node_modules, server.js, tests, package.json, package-lock.json, public/index.html, public/app.js, public/sw.js, public/transfer.js, public/storage.js, public/files.js, smart-print.service, Caddyfile]
