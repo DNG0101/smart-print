@@ -43,7 +43,7 @@ export function readInvite(input,base,slug){
 }
 // Adapter lets the existing native WebRTC sample receiver use PeerJS without
 // duplicating the verified document storage and receipt protocol.
-function adapter(conn){
+export function adapter(conn){
   const dc={
     get readyState(){return conn.open?"open":"closed";},
     binaryType:"arraybuffer",
@@ -70,7 +70,7 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
   if(typeof Peer!=="function")throw Error("PeerJS failed to load");
   const peer=merchant?new Peer(id,iceOptions()):new Peer(iceOptions());
   const expires=Date.now()+10*60*1000;
-  let accepted=false,ready=false,active=null,closed=false,retries=0,reconnectTimer=null;
+  let accepted=false,ready=false,active=null,closed=false,retries=0,reconnectTimer=null,joinTimer=null,joinAttempts=0,retryJoin=false;
   const pending=new Set(),timers=new Set();
   function later(fn,ms){const t=setTimeout(()=>{timers.delete(t);if(!closed)fn();},ms);timers.add(t);return t;}
   function cancel(t){clearTimeout(t);timers.delete(t);}
@@ -129,9 +129,16 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
     conn.on("close",()=>{
       cancel(timeout);pending.delete(conn);
       if(done){stop();return;}
-      if(!merchant&&!closed)fail("Merchant invitation unavailable or declined. Ask for a fresh code.");
+      if(!merchant&&!closed&&!retryJoin)fail("Merchant invitation unavailable or declined. Ask for a fresh code.");
     });
     conn.on("error",()=>{conn.close();if(!merchant&&!closed)fail("Could not connect to merchant. Try the same Wi-Fi or manual codes.");});
+  }
+  function join(){
+    if(closed||ready||merchant)return;
+    retryJoin=false;joinAttempts++;
+    onStatus("Finding invited merchant…");
+    const conn=peer.connect(id,{reliable:true,serialization:"binary",metadata:{kind:"sp-practice-v1",slug}});
+    if(conn)handshake(conn);else fail("Merchant connection could not be started.");
   }
   peer.on("connection",conn=>merchant?handshake(conn):conn.close());
   const opening=later(()=>fail("PeerJS Cloud did not respond. Retry or use manual codes."),20000);
@@ -139,13 +146,20 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
     cancel(opening);if(reconnectTimer!==null){cancel(reconnectTimer);reconnectTimer=null;}retries=0;
     if(ready)return;
     if(merchant){onStatus("Online invitation ready. Share it privately; expires in 10 minutes.");}
-    else if(!pending.size){
-      onStatus("Finding invited merchant…");
-      const conn=peer.connect(id,{reliable:true,serialization:"binary",metadata:{kind:"sp-practice-v1",slug}});
-      if(conn)handshake(conn);else fail("Merchant connection could not be started.");
-    }
+    else if(!pending.size&&joinTimer===null)join();
   });
-  peer.on("error",e=>{if(!ready)fail("PeerJS connection unavailable ("+(e.type||"network")+"). Retry or use manual codes.");});
+  peer.on("error",e=>{
+    if(ready||closed)return;
+    if(!merchant&&e.type==="peer-unavailable"&&joinAttempts<4){
+      if(joinTimer!==null)return;
+      retryJoin=true;
+      for(const conn of pending)conn.close();pending.clear();
+      onStatus("Merchant not found yet. Retrying discovery…");
+      joinTimer=later(()=>{joinTimer=null;join();},[1000,2000,4000][joinAttempts-1]||4000);
+      return;
+    }
+    fail("PeerJS connection unavailable ("+(e.type||"network")+"). Retry or use manual codes.");
+  });
   peer.on("disconnected",()=>{
     if(ready||closed||reconnectTimer!==null)return;
     const retry=()=>{

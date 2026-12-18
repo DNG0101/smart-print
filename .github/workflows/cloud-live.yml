@@ -6,6 +6,8 @@ on:
       - 'cloud-pair.js'
       - 'peer-practice.js'
       - 'test-document.js'
+      - 'pilot-peer.js'
+      - 'tests/pilot-live.mjs'
       - 'vendor/**'
       - 'tests/cloud-live.mjs'
       - '.github/workflows/cloud-live.yml'
@@ -15,7 +17,7 @@ permissions:
 jobs:
   cloud:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,3 +47,4 @@ jobs:
           curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
           export CHROME="$(command -v google-chrome)"
           node smart-print/tests/cloud-live.mjs
+          node smart-print/tests/pilot-live.mjs

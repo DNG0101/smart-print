@@ -7,7 +7,7 @@ const shops = new Map([
   ["venkateshwara-xerox", "Venkateshwara Xerox"],
   ["sai-xerox", "Sai Xerox"],
 ]);
-const custom = /^demo-([a-z0-9-]{2,45})-[a-f0-9]{12}$/.exec(slug);
+const custom = /^demo-([a-z0-9-]{2,45})-[a-f0-9]{12}$/.exec(slug) || /^pilot-([a-z0-9-]{2,35})-[a-f0-9]{32}$/.exec(slug);
 if (custom)
   shops.set(
     slug,

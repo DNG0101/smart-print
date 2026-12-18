@@ -3,6 +3,8 @@ import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
 import qrcode from "./qr.js";
 import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize} from "./test-document.js";
 import {preview} from "./public/files.js";
+import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
+import {listenShop,findShop} from "./pilot-peer.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -95,14 +97,46 @@ async function gather(pc, description){
   });
   return pc.localDescription;
 }
-function init(){
-  if(!validSlug.test(slug) || params.size!==1 || (!params.has("merchant")&&!params.has("customer")))return;
+async function init(){
+  const pilot=pilotSlug.test(slug);
+  if((!validSlug.test(slug)&&!pilot) || params.size!==1 || (!params.has("merchant")&&!params.has("customer")))return;
+  let identity=null;
+  if(pilot){
+    document.querySelector("#notice").textContent="Browser-local educational pilot. No real customer documents or payments.";
+    if(merchant){
+      document.querySelector("#body").replaceChildren();
+      identity=await savedShop(slug);
+      if(!identity){
+        const local=await getShop(slug);
+        if(!local){document.querySelector("#body").textContent="This local merchant account was not created in this browser. Use the original browser profile.";return;}
+        const panel=document.createElement("section");
+        panel.innerHTML='<h2>Merchant login</h2><p>Use the fictional test account created on this browser.</p><form><label>Test email ID<input type="email" name="email" required autocomplete="off"></label><label>Test passphrase<input type="password" name="password" minlength="12" required autocomplete="current-password"></label><label><input type="checkbox" name="remember" checked> Keep me logged in on this trusted test device</label><button>Merchant login</button><output aria-live="polite"></output></form>';
+        document.querySelector("#body").append(panel);
+        const form=panel.querySelector("form");
+        identity=await new Promise(resolve=>{
+          form.onsubmit=async e=>{
+            e.preventDefault();const btn=form.querySelector("button"),out=form.querySelector("output");btn.disabled=true;
+            try{const f=Object.fromEntries(new FormData(form));const u=await unlockShop(slug,f.email,f.password,!!f.remember);form.reset();resolve(u);}catch(e){out.textContent=e.message;}finally{btn.disabled=false;}
+          };
+        });
+        document.querySelector("#body").replaceChildren();
+      }
+      document.querySelector("#shop").textContent=identity.name;
+    }else{
+      for(const id of ["add","handoff"])document.querySelector("#"+id)?.style.setProperty("display","none");
+    }
+  }
   const section=document.createElement("section");
   section.innerHTML='<h2>Browser-to-browser transfer lab</h2><p>Educational test only. Sends a built-in sample text document, not your files. Exchange the connection codes privately with the other test device. A direct connection may fail on restricted networks. No real login, orders or payments.</p><label><input type="checkbox" id="peer-stun"> Use Google public STUN (optional; sends connection discovery requests to Google)</label><label>Received connection code<textarea id="peer-in" rows="3" maxlength="30000" autocomplete="off" spellcheck="false"></textarea></label><label>My connection code<textarea id="peer-out" rows="3" readonly></textarea></label><div class="row" id="peer-buttons"></div><p id="peer-status" role="status" aria-live="polite">Not connected.</p><div id="peer-orders"></div>';
   document.querySelector("main").append(section);
   const get=id=>section.querySelector("#peer-"+id), status=s=>get("status").textContent=s;
   let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController, privateChannel=false, incomingTest=null, sendingTest=null;
-  let selectedFile, selectedManifest, selectionVersion=0;
+  let selectedFile, selectedManifest, selectionVersion=0, shopController=null, pilotConnection=null;
+  if(pilot){
+    section.querySelector("h2").textContent=merchant?"Merchant order queue":"Send a print test order";
+    section.querySelector("p").textContent=merchant?"Stay online to receive non-sensitive test documents at this shop's permanent customer link.":"Select a non-sensitive test document, customize and submit. The merchant must be online and approve it.";
+    for(const label of section.querySelectorAll("label"))label.hidden=true;
+  }
   const testBox=document.createElement("section");
   testBox.innerHTML=merchant
     ? '<h3>Private test document orders</h3><p>Use an approved PeerJS invitation. Only non-sensitive test documents; no real shop transactions or account authentication.</p>'
@@ -169,7 +203,7 @@ function init(){
   function bind(dc,verifiedInvitation=false){
     channel=dc;privateChannel=verifiedInvitation;dc.binaryType="arraybuffer";
     dc.onopen=()=>status(merchant?"Connected. Waiting for sample.":"Connected. Send the sample document.");
-    dc.onclose=()=>{if(!received)status("Connection closed. Exchange fresh codes to retry.");};
+    dc.onclose=()=>{if(channel!==dc)return;if(!received)status(pilot?"Connection closed. Submit again when the shop is online.":"Connection closed. Exchange fresh codes to retry.");};
     dc.onerror=()=>status("Data channel error. Exchange fresh connection codes.");
     let chain=Promise.resolve();
     dc.onmessage=e=>{
@@ -207,6 +241,7 @@ function init(){
             if(!sent || message.type!=="receipt" || message.id!==ticket || !/^\d{4}-\d{2}-\d{2}-\d{3,}$/.test(message.token))throw Error("Invalid receipt");
             if(sendingTest && (message.total!==sendingTest.manifest.total||sendingTest.offset!==sendingTest.file.size))throw Error("Invalid test receipt");
             received=true;status("Verified delivery acknowledged by merchant. Practice token "+message.token);
+            if(pilot)setTimeout(()=>{if(channel===dc)dc.close();},250);
           }
         }else{
           if(privateChannel && merchant && incomingTest){
@@ -241,26 +276,44 @@ function init(){
     return pc;
   }
   if(merchant){
-    action("Accept customer offer",async()=>{
+    if(!pilot)action("Accept customer offer",async()=>{
       const offer=decode(get("in").value,"offer"), connection=make();
       connection.ondatachannel=e=>bind(e.channel);
       await connection.setRemoteDescription(offer);
       get("out").value=encode(await gather(connection,await connection.createAnswer()));
       status("Copy this answer to the customer device.");
     });
-    action("Clear received practice files",async()=>{
+    action(pilot?"Clear All Local Data — Keep Me Logged In":"Clear received practice files",async()=>{
+      if(pilot&&channel?.readyState==="open"&&!received)throw Error("Wait until the active transfer finishes or pause receiving.");
       if(confirm("Delete practice documents for this shop?")){await stored(true);await render();status("Practice documents cleared. Token counter retained.");}
     });
+    if(pilot){
+      const start=async()=>{
+        shopController?.abort();
+        const controller=shopController=new AbortController();
+        status("Starting shop discovery…");
+        await listenShop(identity,controller.signal,status,dc=>{
+          if(controller.signal.aborted){dc.close();return;}
+          reset();bind(dc,true);status("Customer connected · waiting for order");
+        });
+      };
+      action("Start / retry receiving",start);
+      action("Pause receiving",()=>{shopController?.abort();reset();status("Receiving paused.");});
+      action("Log out",async()=>{shopController?.abort();reset();await logoutShop(slug);location.reload();});
+      const link=new URL(location.href);link.search="?customer="+slug;link.hash="";
+      const a=document.createElement("a");a.href=link.href;a.textContent="Permanent customer link";get("buttons").append(a);
+      void start().catch(e=>status(e.message));
+    }
     render().catch(e=>status(e.message));
   }else{
-    action("Create customer offer",async()=>{
+    if(!pilot)action("Create customer offer",async()=>{
       outgoing=settings();price(outgoing);
       const chosen=outgoing, connection=make();outgoing=chosen;
       bind(connection.createDataChannel("practice"));
       get("out").value=encode(await gather(connection,await connection.createOffer()));
       status("Copy this offer to the merchant device.");
     });
-    action("Connect to merchant",async()=>{
+    if(!pilot)action("Connect to merchant",async()=>{
       if(!pc)throw Error("Create an offer first.");
       await pc.setRemoteDescription(decode(get("in").value,"answer"));
       if(channel?.readyState!=="open")status("Connecting…");
@@ -269,24 +322,37 @@ function init(){
     sendTest.onclick=async()=>{
       sendTest.disabled=true;
       try{
-        if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
-        if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
         if(!testBox.querySelector("#test-consent").checked||!selectedManifest||!selectedFile)throw Error("Choose a test file and confirm it contains no private data.");
-        const dc=channel, manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
+        const manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
         if(!confirm("Submit this test order for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
-        if(channel!==dc)throw Error("Connection changed. Reconnect first.");
+        if(pilot){
+          if(sent&&!received&&channel?.readyState==="open")throw Error("An order is still being transferred.");
+          pilotConnection?.abort();reset();
+          const controller=pilotConnection=new AbortController();
+          const connection=await findShop(slug,controller.signal,status);
+          if(controller.signal.aborted){connection.close();throw Error("Connection cancelled");}
+          bind(connection,true);
+        }else{
+          if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
+          if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
+        }
+        const dc=channel;
         sendingTest={id,file,manifest,offset:0};ticket=id;sent=true;
         dc.send(JSON.stringify({type:"test-offer",id,slug,manifest}));
         status("Waiting for merchant approval.");
       }catch(e){status(e.message);}finally{sendTest.disabled=false;}
     };
-    action("Send sample document",async()=>{
+    if(!pilot)action("Send sample document",async()=>{
       if(channel?.readyState!=="open")throw Error("Connect to the merchant first.");
       if(sent)throw Error("Sample already sent. Reset to start another test.");
       const id=crypto.randomUUID(), digest=await sha(sample);
       channel.send(JSON.stringify({type:"sample",id,slug,settings:outgoing,bytes:sample.byteLength,sha:digest}));
       ticket=id;sent=true;channel.send(sample);status("Sent. Waiting for storage acknowledgement.");
     });
+  }
+  if(pilot){
+    window.addEventListener("pagehide",()=>{shopController?.abort();pilotConnection?.abort();channel?.close();});
+    return;
   }
   action("Copy my connection code",async()=>{
     if(!get("out").value)throw Error("Generate a connection code first.");
@@ -407,4 +473,7 @@ function init(){
   });
   window.addEventListener("pagehide",()=>{cloudController?.abort();signalSocket?.close();channel?.close();pc?.close();});
 }
-try{init();}catch(e){console.error("Practice transfer:",e.message);}
+init().catch(e=>{
+  console.error("Practice transfer:",e.message);
+  const out=document.querySelector("[role=alert]");if(out)out.textContent=e.message;
+});
