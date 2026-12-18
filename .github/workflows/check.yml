@@ -1,0 +1,73 @@
+name: Platform checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Configured deployment environment
+        type: choice
+        options: [checks, demonstration, production]
+        default: checks
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: smart-print
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: DNG0101/auth
+          path: auth
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify both applications
+        run: |
+          set -euo pipefail
+          for app in auth smart-print; do
+            cd "$app"
+            if git grep -nIlE '(github_pat_[A-Za-z0-9_]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|BEGIN [A-Z ]*PRIVATE KEY-----)' -- .; then exit 1; fi
+            npm ci --ignore-scripts
+            npm audit --audit-level=high
+            git ls-files -z '*.js' '*.mjs' | xargs -0 -n1 node --check
+            npm test
+            cd ..
+          done
+          CHROME=$(which google-chrome) node smart-print/tests/browser.mjs
+      - id: revisions
+        run: |
+          echo "identity=$(git -C auth rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "print=$(git -C smart-print rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+    outputs:
+      identity: ${{ steps.revisions.outputs.identity }}
+      print: ${{ steps.revisions.outputs.print }}
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.target != 'checks'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    concurrency: deploy-${{ inputs.target }}
+    permissions: {}
+    steps:
+      - name: Request paired release and smoke test
+        env:
+          HOOK: ${{ secrets.RELEASE_HOOK }}
+          ACCESS: ${{ secrets.RELEASE_ACCESS }}
+          URL: ${{ vars.ORIGIN }}
+          IDENTITY: ${{ needs.test.outputs.identity }}
+          PRINT: ${{ needs.test.outputs.print }}
+        run: |
+          set -euo pipefail
+          test -n "$ACCESS"
+          curl --proto '=https' -fsS --max-time 300 -o /dev/null -H "Authorization: Bearer $ACCESS" --data "auth=$IDENTITY&smart-print=$PRINT" "$HOOK"
+          curl --proto '=https' -fsS "$URL/auth/" | grep -q 'Smart Print'
+          curl --proto '=https' -fsS "$URL/smart-print/" | grep -q 'Smart Print'
+          curl --proto '=https' -fsS -H "Origin: $URL" -H 'Content-Type: application/json' -d '{}' "$URL/api/v1/print/health" | grep -q '"version":1'
+

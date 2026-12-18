@@ -1,1 +1,76 @@
-# smart-print
+# Smart Print
+
+Two repositories, one Node 24 process, one private SQLite file. This is an integrated pilot. **Do not use real customer documents until deployment, printer and privacy checks pass.** [Merchant accounts and identity API](https://github.com/DNG0101/auth).
+
+## Local launch
+
+Use Node 24.24 or later in the Node 24 line. From an empty parent folder run
+
+```sh
+git clone https://github.com/DNG0101/auth.git
+git clone https://github.com/DNG0101/smart-print.git
+npm ci --prefix auth
+npm ci --prefix smart-print
+npm test --prefix auth
+npm test --prefix smart-print
+cd smart-print
+npm start
+```
+
+Open [registration](http://127.0.0.1:3100/auth/?account=create), then sign in. Without SMTP, loopback development auto-verifies registrations. Use a new database for production. The profile gives you both links and downloadable QR codes. Use a separate browser profile to play the customer. Loopback links work only on the host. Use a dedicated HTTPS domain for phones or other devices.
+
+1. Open /smart-print/?merchant=your-slug and leave receiving enabled. Configure rates in paise. Only the receiving browser has the files. Pause other devices when using multiple counters.
+2. Open /smart-print/?customer=your-slug. Add PDF, JPEG, PNG, WebP or UTF-8 TXT files. Set pages, copies, paper and finishing. The displayed price is verified again at submission. Keep the private tracking link safe. Pending means the shop has not confirmed storage yet.
+3. After delivery, preview files. Prepare print PDF produces flattened pages fitted to paper with copies and N-up applied. Check quality, order and blank duplex padding. Print this output at one copy and one page per side. For originals, apply the complete job settings manually. Printer, duplex edge, tray and final output remain operator responsibilities. Confirm physical success before Ready.
+4. Record the **cumulative** cash or verified UPI amount in paise. Refund records the remaining amount received. No funds move through the app. Confirm collection. Use Local Storage Management to clear this shop's files without ending the session.
+
+## Architecture
+
+```mermaid
+flowchart TD
+ C[Customer browser] -->|Submit and track| P[Order API]
+ M[Merchant browser] -->|Session cookie| A[Auth service]
+ P -->|Validate session| A
+ A --> S[(Private SQLite)]
+ P --> S
+ C -->|Direct data channel| M
+ C -->|Encrypted chunks| R[WebSocket relay]
+ R --> M
+ M -->|Commit to IndexedDB then acknowledge| P
+```
+
+The server coordinates a single receiver per order. WebRTC attempts a direct route first. Both paths use ephemeral P-256 ECDH with AES-GCM, binding order, direction and chunk position to authenticated data. The signaling host is trusted for peer identity. The relay forwards ciphertext without file persistence. One outstanding 32 KiB request bounds in-flight data. Receiver progress lives in IndexedDB and the client retries with backoff. Documents are verified by SHA-256 and page count before acknowledgement. A merchant with a modified client could falsify its own acknowledgement. This system cannot prove physical printing.
+
+The merchant vault encrypts stored blobs and chunks. Its key is served to authenticated sessions from private SQLite. Protect backups accordingly. Customer drafts are local plaintext. Use dedicated trusted browser profiles. Never share profiles with untrusted users. A copied tracking link grants viewing and eligible cancellation. Filenames stay local. Never include sensitive information in instructions. Clear external downloads and spool files separately.
+
+### API and schema
+
+Same-origin POST JSON to /api/v1/print/{operation}. Include slug except for health. Session validation is in [auth](https://github.com/DNG0101/auth). All amounts are integer paise.
+
+| Operation | Contract |
+|---|---|
+| health / shop | Database version check or public shop, versioned rates and recent availability |
+| submit | id UUID, secret of 32 random bytes encoded as hex, version, total, note and files as in public/pricing.js. Repeating the same capability returns the same order |
+| track / cancel | id and secret. Cancellation allowed before printing |
+| queue / settings | Authenticated receive heartbeat or version and rates update |
+| vault / retired | Protected tenant vault key or confirmation that an order is absent |
+| ack | Receiving session, id and ordered SHA-256 hashes. Allocates IST daily token inside a transaction |
+| status / payment | id, revision and next status or cumulative paid plus method. Stale revisions return 409 |
+
+WebSocket /link takes a first JSON frame with role and id, plus customer secret or existing merchant cookie. No tokens in request URLs. The state progression is Pending → Delivered → Printing → Ready → Collected. Cancellation, expiry, return to queue and reprints are separately guarded.
+
+Startup creates prices (tenant and version), jobs (id, tenant, capability digest, immutable quote and rates, status, timestamps, token, receiver, revision and payment), counters (tenant and IST day), vault (tenant material) and the auth tables. The jobs table enforces unique tenant tokens. Pending orders expire after 48 hours. Completed, cancelled and expired metadata ages out after 90 days. Collected files default to 24 hours, configurable from 0 to 720. Browser cleanup needs the appropriate dashboard open. Reopen customer tracking to clear a finished draft. Local deletion cannot guarantee forensic erasure.
+
+## Hosting and rollback
+
+GitHub Pages alone cannot run this service. No live endpoint or paid resources are provisioned. Use one persistent Linux host with Node 24, a TLS reverse proxy, private disk and authenticated email delivery. Use separate demonstration and production hosts, data, SMTP credentials and release access. The included Caddyfile and systemd service assume sibling folders under /srv/print and a dedicated printapp user. Set PRINT_DOMAIN for Caddy. Create /etc/smart-print.env from .env.example with mode 0600, fill ORIGIN without a trailing slash, SMTP_URL, MAIL_FROM and ADMIN_EMAIL. Keep the DB outside both checkouts. Run npm ci --omit=dev in each folder. Start the service and proxy. Forward WebSocket upgrades, preserve Host and overwrite X-Real-IP. Never log request bodies, cookies, fragments, secrets or file contents.
+
+Both Actions workflows check the paired repositories on push and pull request. Manual releases require protected GitHub environments named demonstration or production, variable ORIGIN and secrets RELEASE_HOOK and RELEASE_ACCESS. The operator must provide an HTTPS deployment endpoint accepting a bearer-authenticated POST of the two tested commit hashes as auth and smart-print. It must serialize releases across both repositories, validate hashes against trusted main commits, install both versions, back up SQLite, restart the service and return success only when ready. Without that endpoint use the manual host procedure. Workflows smoke test both paths and database health. To roll back, stop writes, restore the last tested pair and a compatible SQLite backup including WAL changes, restart, then test login and a synthetic transfer.
+
+## Capacity and troubleshooting
+
+- No external object storage or mandatory paid API. Budget for hosting, SMTP, bandwidth, domain and backups. Monitor provider quotas. The relay uses roughly the file size in each direction plus overhead. A busy dashboard polls every three seconds. Use one instance only. Presence, rate buckets and sockets are process-local.
+- Limit 20 documents, 25 MiB each and 100 MiB per order. Text up to 1.5 MB, 1000 pages per file and 32 megapixels per image. Flattening is limited to 80 selected pages and 1200 page copies. Use originals for larger jobs. Three simultaneous transfers per page, 160 sockets per process. These are safety limits, not measured capacity guarantees.
+- No token yet? Keep both tabs online, check receiving, disk quota and /link upgrades. A stale online badge can last 30 seconds. Reopen on the original devices. Never clear pending documents to fix connectivity.
+- Missing local file? Check the receiving browser profile. If evicted or cleared, contact the customer for a fresh order. For expired login, sign in again. For 409 refresh before retrying. For undelivered verification links check SMTP and use Resend.
+- For release checks, limitations and measurements see [VALIDATION.md](VALIDATION.md).

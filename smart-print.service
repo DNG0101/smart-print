@@ -1,0 +1,19 @@
+[Unit]
+Description=Smart Print
+After=network-online.target
+
+[Service]
+User=printapp
+WorkingDirectory=/srv/print/smart-print
+EnvironmentFile=/etc/smart-print.env
+ExecStart=/usr/bin/node server.js
+StateDirectory=smart-print
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
