@@ -1,5 +1,5 @@
 import { offered, quote, sizes, finishes, maxOrder } from "./pricing.js";
-import { inspect, preview, hex, prepare } from "./files.js";
+import { inspect, preview, hex, printDocument, printInstructions } from "./files.js";
 import {
   removeOne,
   put,
@@ -714,6 +714,7 @@ async function dashboard() {
         if (window.caches) {
           await caches.delete("smart-print-shell-v1");
           await caches.delete("smart-print-shell-v2");
+          await caches.delete("smart-print-shell-v3");
         }
       } else if (mode === "temporary") {
         for (const k of await keys(root))
@@ -826,77 +827,13 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
             return blob;
           };
           button(p, "Preview", async () => preview(await file(), f));
-          button(p, "Download original", async () =>
-            download(j.token + "-" + (i + 1) + "." + f.kind, await file()),
-          );
-          button(p, "Prepare print PDF", async () => {
-            if (
-              confirm(
-                "Creates a flattened, fitted PDF with selected pages, layout and copies. Check image quality and page order. Print one copy, one page per side, with requested paper and duplex settings.",
-              )
-            )
-              download(
-                j.token + "-" + (i + 1) + "-print.pdf",
-                await prepare(await file(), f),
-              );
-          });
-          if (j.status === "Printing")
-            button(p, "Open print dialog", async () => {
-              const current = (await api("queue", {})).find(
-                (x) => x.id === j.id,
-              );
-              if (current?.revision !== j.revision)
-                throw Error("Refresh the order first");
-              const blob = await file();
-              if (
-                !confirm(
-                  "Manually set these options in the print dialog. For mixed pages, print each colour group separately. " +
-                    describe(f),
-                )
-              )
-                return;
-              if (f.kind === "pdf") {
-                const url = URL.createObjectURL(
-                  new Blob([blob], { type: "application/pdf" }),
-                );
-                window.open(url, "_blank", "noopener");
-                setTimeout(() => URL.revokeObjectURL(url), 300000);
-                alert(
-                  "Use Print in the PDF viewer. If blocked, download the original.",
-                );
-              } else {
-                const area = document.createElement("div");
-                if (f.kind === "txt") {
-                  const text = (await blob.text())
-                    .replaceAll("\r", "")
-                    .split("\n")
-                    .flatMap((l) => l.match(/.{1,76}/gu) || [""]);
-                  const { pages } = await import("./pricing.js");
-                  for (const n of pages(f.range, f.count)) {
-                    const page = document.createElement("pre");
-                    page.style.breakAfter = "page";
-                    page.textContent = text
-                      .slice((n - 1) * 55, n * 55)
-                      .join("\n");
-                    area.append(page);
-                  }
-                } else {
-                  const img = new Image();
-                  img.src = URL.createObjectURL(blob);
-                  await img.decode();
-                  area.append(img);
-                }
-                main.hidden = true;
-                document.body.append(area);
-                try {
-                  window.print();
-                } finally {
-                  main.hidden = false;
-                  area.remove();
-                  if ($("img", area)) URL.revokeObjectURL($("img", area).src);
-                }
-              }
-            });
+          if (!["Cancelled","Expired"].includes(j.status))
+            button(p, "Print directly", async () => {
+              const current = (await api("queue", {})).find(x=>x.id===j.id);
+              if (current?.revision!==j.revision)throw Error("Refresh the order first");
+              if(!confirm(printInstructions(f)))return;
+              await printDocument(await file(), f);
+            }, true);
           if (done(j))
             button(p, "Delete local file", async () => {
               if (confirm("Delete this file?")) {

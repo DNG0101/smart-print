@@ -1,3 +1,4 @@
+import {assertDirectPrint,onePageCopies,receivedBytes} from "./print-assert.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 const browser=await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
@@ -22,10 +23,9 @@ try{
   assert.match(token,/\d{4}-\d{2}-\d{2}-001$/);
   await merchant.reload();
   await merchant.getByRole("heading",{name:token}).waitFor();
-  const [download]=await Promise.all([merchant.waitForEvent("download"),merchant.getByRole("button",{name:"Download verified sample"}).click()]);
-  const {readFile}=await import("node:fs/promises");
-  assert.match(await readFile(await download.path(),"utf8"),/SMART PRINT PRACTICE DOCUMENT/);
+  assert.match((await receivedBytes(merchant)).toString("utf8"),/SMART PRINT PRACTICE DOCUMENT/);
   merchant.on("dialog",d=>d.accept());
+  await assertDirectPrint(merchant,onePageCopies(2));
   await merchant.getByRole("button",{name:"Clear received practice files"}).click();
   await merchant.getByText("Practice documents cleared. Token counter retained.",{exact:true}).waitFor();
   assert.equal(await merchant.getByRole("heading",{name:token}).count(),0);

@@ -225,3 +225,107 @@ export async function prepare(blob, f) {
     await doc?.destroy();
   }
 }
+
+// Render a document into an isolated, temporary print-only DOM. The browser
+// print dialog is the sole output path: no download, popup or cloud upload.
+let printBusy = false;
+export async function printDocument(blob, f) {
+  if (printBusy) throw Error("Another print dialog is already open.");
+  const list = pages(f.range, f.count);
+  const sizes = { A4:[210,297], A5:[148,210], A3:[297,420], Letter:[215.9,279.4], Legal:[215.9,355.6] };
+  if (!Object.hasOwn(sizes,f.size) || ![1,2,4].includes(f.nup) ||
+      !Number.isInteger(f.copies) || f.copies<1 || f.copies>100 ||
+      !["single","long","short"].includes(f.binding) ||
+      !["auto","portrait","landscape"].includes(f.orientation) ||
+      !["bw","gray","colour","mixed"].includes(f.mode))
+    throw Error("Invalid print settings");
+  if (list.length>80 || list.length*f.copies>1200)
+    throw Error("Direct printing supports up to 80 selected source pages and 1200 page copies per batch. Select a smaller range.");
+  const landscape=f.orientation==="landscape" || (f.orientation==="auto"&&f.nup===2);
+  const [w,h]=landscape?[...sizes[f.size]].reverse():sizes[f.size];
+  const cols=f.nup===1?1:2, rows=f.nup/cols;
+  const colourPages=f.mode==="mixed"?new Set(pages(f.mixed,f.count)):new Set();
+  const root=document.createElement("div"), style=document.createElement("style");
+  root.id="smart-print-output";
+  root.setAttribute("aria-hidden","true");
+  const urls=[], tiles=[];
+  let pdfDoc, timer, cleaned=false;
+  const cleanup=()=>{
+    if(cleaned)return;cleaned=true;
+    clearTimeout(timer);
+    window.removeEventListener("afterprint",cleanup);
+    window.removeEventListener("pagehide",cleanup);
+    root.remove();style.remove();
+    for(const url of urls)URL.revokeObjectURL(url);
+    printBusy=false;
+  };
+  printBusy=true;
+  try {
+    pdfDoc=f.kind==="pdf"?await pdf(blob):null;
+    const canvas=document.createElement("canvas");
+    for(const n of list){
+      await draw(canvas,n,pdfDoc,blob,f);
+      const tile=document.createElement("canvas");
+      tile.width=canvas.width;tile.height=canvas.height;
+      const ctx=tile.getContext("2d");
+      ctx.fillStyle="white";ctx.fillRect(0,0,tile.width,tile.height);
+      if(["bw","gray"].includes(f.mode)||(f.mode==="mixed"&&!colourPages.has(n)))ctx.filter="grayscale(100%)";
+      ctx.drawImage(canvas,0,0);
+      const image=await new Promise(resolve=>tile.toBlob(resolve,"image/jpeg",0.94));
+      if(!image)throw Error("Could not render a print page");
+      const url=URL.createObjectURL(image);urls.push(url);
+      const probe=new Image();probe.src=url;await probe.decode();
+      tiles.push({url,source:n});
+      tile.width=tile.height=0;
+    }
+    canvas.width=canvas.height=0;
+    await pdfDoc?.destroy();pdfDoc=null;
+    function sheet(copy,blank=false){
+      const page=document.createElement("div");
+      page.className="smart-print-sheet";
+      page.dataset.copy=String(copy);
+      page.dataset.blank=String(blank);
+      root.append(page);return page;
+    }
+    for(let copy=1;copy<=f.copies;copy++){
+      let page;
+      for(const [i,tile] of tiles.entries()){
+        if(i%f.nup===0)page=sheet(copy);
+        const cell=document.createElement("div");
+        cell.className="smart-print-cell";
+        const img=new Image();img.src=tile.url;img.alt="";img.dataset.source=String(tile.source);
+        cell.append(img);page.append(cell);
+      }
+      if(copy<f.copies&&f.binding!=="single"&&Math.ceil(tiles.length/f.nup)%2)sheet(copy,true);
+    }
+    style.textContent=`
+      #smart-print-output { display:none; }
+      @page { size:${w}mm ${h}mm; margin:0; }
+      @media print {
+        html,body { margin:0!important; padding:0!important; width:auto!important; max-width:none!important; min-height:0!important; background:white!important; color:black!important; }
+        body > :not(#smart-print-output) { display:none!important; }
+        #smart-print-output { display:block!important; margin:0!important; padding:0!important; background:white!important; color:black!important; }
+        #smart-print-output .smart-print-sheet { display:grid; grid-template-columns:repeat(${cols},minmax(0,1fr)); grid-template-rows:repeat(${rows},minmax(0,1fr)); width:100%; height:${h-0.5}mm; padding:4mm; box-sizing:border-box; gap:2mm; margin:0; overflow:hidden; break-after:page; break-inside:avoid; background:white; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+        #smart-print-output .smart-print-sheet:last-child { break-after:auto; }
+        #smart-print-output .smart-print-cell { min-width:0; min-height:0; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+        #smart-print-output img { display:block; width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; break-after:auto!important; margin:0; }
+      }`;
+    document.head.append(style);document.body.append(root);
+    await Promise.all([...root.querySelectorAll("img")].map(img=>img.decode()));
+    window.addEventListener("afterprint",cleanup,{once:true});
+    window.addEventListener("pagehide",cleanup,{once:true});
+    // Fallback for browsers which do not emit afterprint; leave the page
+    // available for a nonblocking print dialog until it finishes.
+    timer=setTimeout(cleanup,10*60*1000);
+    window.print();
+  } catch(e) {
+    cleanup();throw e;
+  } finally {
+    await pdfDoc?.destroy();
+  }
+}
+export function printInstructions(f) {
+  return "Print directly from the browser. Selected pages, copies, layout and colour are already applied. Choose the requested "+f.size+" paper, one copy, one page per sheet, actual size/100%, and disable headers and footers. "+
+    (f.binding==="single"?"Select single-sided printing.":"Enable double-sided printing ("+(f.binding==="long"?"long-edge":"short-edge")+" binding).")+
+    " Use a colour-capable printer for colour jobs. Confirm physical printing separately.";
+}

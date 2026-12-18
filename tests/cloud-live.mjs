@@ -1,3 +1,4 @@
+import {assertDirectPrint,onePageCopies,receivedBytes} from "./print-assert.mjs";
 import {chromium} from "playwright-core";
 import assert from "node:assert/strict";
 const browser=await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
@@ -31,13 +32,13 @@ try{
    await customer.getByRole("button",{name:"Submit test document",exact:true}).click();
    await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
    await merchant.getByRole("heading",{name:/Received test document token/}).waitFor();
-   const [download]=await Promise.all([merchant.waitForEvent("download"),merchant.getByRole("button",{name:"Download verified test document"}).click()]);
-   const {readFile}=await import("node:fs/promises");
-   assert.deepEqual(await readFile(await download.path()),contents);
+   assert.deepEqual(await receivedBytes(merchant),contents);
+   await assertDirectPrint(merchant,onePageCopies(3));
  }else{
    await customer.getByRole("button",{name:"Send sample document",exact:true}).click();
    await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
    await merchant.getByRole("heading",{name:/Received practice token/}).waitFor();
+   await assertDirectPrint(merchant,onePageCopies(2));
  }
  await merchant.reload();
  await merchant.getByRole("heading",{name:selected?/Received test document token/:/Received practice token/}).waitFor();

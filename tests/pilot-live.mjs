@@ -1,3 +1,4 @@
+import {assertDirectPrint,onePageCopies,receivedBytes} from "./print-assert.mjs";
 import {chromium} from "playwright-core";
 import assert from "node:assert/strict";
 const b=await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
@@ -36,8 +37,8 @@ try{
  await customer.getByRole("button",{name:"Submit test document"}).click();
  await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
  await merchant.getByRole("heading",{name:/Received test document token/}).waitFor();
- const [download]=await Promise.all([merchant.waitForEvent("download"),merchant.getByRole("button",{name:"Download verified test document"}).click()]);
- const {readFile}=await import("node:fs/promises");assert.deepEqual(await readFile(await download.path()),content);
+ assert.deepEqual(await receivedBytes(merchant),content);
+ await assertDirectPrint(merchant,onePageCopies(3));
  await merchant.getByRole("button",{name:"Pause receiving"}).click();
  await merchant.getByRole("button",{name:"Clear All Local Data — Keep Me Logged In"}).click();
  await merchant.getByText("Practice documents cleared. Token counter retained.").waitFor();

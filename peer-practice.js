@@ -2,7 +2,7 @@ import { defaults, quote } from "./public/pricing.js";
 import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
 import qrcode from "./qr.js";
 import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize} from "./test-document.js";
-import {preview} from "./public/files.js";
+import {preview,printDocument,printInstructions} from "./public/files.js";
 import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
 import {listenShop,findShop} from "./pilot-peer.js";
 
@@ -177,15 +177,13 @@ async function init(){
       detail.textContent=order.manifest
         ? order.manifest.name+" · "+order.manifest.item.count+" pages · "+order.manifest.item.copies+" copies · "+order.manifest.item.mode+" · "+order.manifest.item.binding+" · "+order.manifest.item.nup+" pages per side · ₹"+(order.manifest.total/100).toFixed(2)
         : "Verified sample document · ₹"+(price(order.settings)/100).toFixed(2);
-      const download=document.createElement("button");download.textContent=order.manifest?"Download verified test document":"Download verified sample";
-      download.onclick=()=>{const url=URL.createObjectURL(order.document);const a=document.createElement("a");a.href=url;a.download=order.manifest?.name||"smart-print-sample.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};
-      row.append(title,detail,download);
-      if(order.manifest){
-        const b=document.createElement("button");b.textContent="Preview test document";
-        b.onclick=()=>preview(order.document,order.manifest.item).catch(e=>status(e.message));
-        const hint=document.createElement("p");hint.textContent="For physical printing, download and apply these settings in your printer dialog.";
-        row.append(b,hint);
-      }
+      const item=order.manifest?.item||{...order.settings,count:1,range:"",mixed:"",size:"A4",nup:1,orientation:"auto",paper:"plain",finish:"none",kind:"txt"};
+      const print=document.createElement("button");print.type="button";print.className="primary";print.textContent="Print directly";
+      print.onclick=async()=>{print.disabled=true;try{if(confirm(printInstructions(item)))await printDocument(order.document,item);}catch(e){status(e.message);}finally{print.disabled=false;}};
+      const b=document.createElement("button");b.textContent="Preview document";
+      b.onclick=()=>preview(order.document,item).catch(e=>status(e.message));
+      const hint=document.createElement("p");hint.textContent="Print directly in the browser; no download required. Confirm printer and duplex settings in the dialog.";
+      row.append(title,detail,print,b,hint);
       el.append(row);
     }
   }

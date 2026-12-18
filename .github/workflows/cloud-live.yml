@@ -7,6 +7,8 @@ on:
       - 'peer-practice.js'
       - 'test-document.js'
       - 'pilot-peer.js'
+      - 'public/files.js'
+      - 'tests/print-assert.mjs'
       - 'tests/pilot-live.mjs'
       - 'vendor/**'
       - 'tests/cloud-live.mjs'

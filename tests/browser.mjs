@@ -1,3 +1,4 @@
+import {assertDirectPrint,onePageCopies} from "./print-assert.mjs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
 process.env.DB = ":memory:";
@@ -145,18 +146,7 @@ try {
     assert(paths.has("relay") || (!relay && paths.has("direct")));
     if (relay)
       assert.equal(await c.evaluate(() => sessionStorage.interrupted), "yes");
-    const [file] = await Promise.all([
-      m.waitForEvent("download"),
-      m.getByRole("button", { name: "Prepare print PDF" }).first().click(),
-    ]);
-    const { PDFDocument } = await import("pdf-lib");
-    const { readFile } = await import("node:fs/promises");
-    assert.equal(
-      (
-        await PDFDocument.load(await readFile(await file.path()))
-      ).getPageCount(),
-      1,
-    );
+    await assertDirectPrint(m,onePageCopies(1));
     await click(m, "Accept order");
     await click(m, "Start printing");
     await click(m, "Confirm printed · Ready");
