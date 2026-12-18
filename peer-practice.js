@@ -1,4 +1,5 @@
 import { defaults, quote } from "./public/pricing.js";
+import { newInvite, readInvite, startCloud } from "./cloud-pair.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -92,7 +93,7 @@ function init(){
   section.innerHTML='<h2>Browser-to-browser transfer lab</h2><p>Educational test only. Sends a built-in sample text document, not your files. Exchange the connection codes privately with the other test device. A direct connection may fail on restricted networks. No real login, orders or payments.</p><label><input type="checkbox" id="peer-stun"> Use Google public STUN (optional; sends connection discovery requests to Google)</label><label>Received connection code<textarea id="peer-in" rows="3" maxlength="30000" autocomplete="off" spellcheck="false"></textarea></label><label>My connection code<textarea id="peer-out" rows="3" readonly></textarea></label><div class="row" id="peer-buttons"></div><p id="peer-status" role="status" aria-live="polite">Not connected.</p><div id="peer-orders"></div>';
   document.querySelector("main").append(section);
   const get=id=>section.querySelector("#peer-"+id), status=s=>get("status").textContent=s;
-  let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket;
+  let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController;
   const action=(label,fn)=>{
     const b=document.createElement("button");b.type="button";b.textContent=label;get("buttons").append(b);
     b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status(e.message);}finally{b.disabled=false;}};
@@ -111,6 +112,7 @@ function init(){
     }
   }
   function reset(){
+    if(cloudController){cloudController.abort();cloudController=null;}
     if(signalSocket){signalSocket.onclose=null;signalSocket.close();signalSocket=null;}
     channel?.close();pc?.close();pc=null;channel=null;expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
@@ -243,6 +245,39 @@ function init(){
     });
   }
   enablePairing().catch(()=>{});
-  window.addEventListener("pagehide",()=>{signalSocket?.close();channel?.close();pc?.close();});
+  const cloudBox=document.createElement("details");
+  cloudBox.innerHTML='<summary>Automatic pairing — PeerJS Cloud</summary><p>No self-hosted signaling server needed for this practice mode. Both devices must be online. PeerJS and STUN services receive connection metadata. Only the built-in sample is sent. Share invitations privately and approve the connection on the merchant device.</p><label>Private invitation or link<input id="cloud-code" autocomplete="off" spellcheck="false" maxlength="2048"></label><div class="row" id="cloud-actions"></div><p id="cloud-info"></p>';
+  section.append(cloudBox);
+  const cloudCode=cloudBox.querySelector("#cloud-code"), cloudInfo=cloudBox.querySelector("#cloud-info");
+  const cloudButton=(label,fn)=>{
+    const b=document.createElement("button");b.type="button";b.textContent=label;cloudBox.querySelector("#cloud-actions").append(b);
+    b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status(e.message);cloudInfo.textContent=e.message;}finally{b.disabled=false;}};
+  };
+  if(merchant)cloudCode.readOnly=true;
+  else{
+    const code=new URLSearchParams(location.hash.slice(1)).get("peer");
+    if(code && /^[a-f0-9]{32}$/.test(code)){cloudCode.value=code;cloudBox.open=true;}
+  }
+  cloudButton(merchant?"Create online invitation":"Find invited merchant",async()=>{
+    if(!navigator.onLine)throw Error("Internet is offline. Try manual codes on the same network.");
+    if(!window.isSecureContext||!window.RTCPeerConnection||!crypto.subtle)throw Error("Secure WebRTC is unavailable.");
+    const code=merchant?newInvite():readInvite(cloudCode.value,location.href,slug);
+    const chosen=merchant?null:settings();if(chosen)price(chosen);
+    reset();outgoing=chosen;cloudCode.value=code;
+    const controller=cloudController=new AbortController();
+    const link=new URL(location.href);link.search="?customer="+slug;link.hash="peer="+code;
+    if(merchant)cloudInfo.textContent="Starting online invitation…";
+    await startCloud({merchant,slug,code,signal:controller.signal,
+      onStatus:message=>{if(!controller.signal.aborted){status(message);cloudInfo.textContent=message;}},
+      approve:()=>confirm("Approve this invited practice customer? No personal files are accepted."),
+      onReady:dc=>{if(!controller.signal.aborted){bind(dc);cloudInfo.textContent="Private connection verified.";}}
+    });
+  });
+  if(merchant)cloudButton("Copy customer invitation link",async()=>{
+    if(!cloudCode.value)throw Error("Create an online invitation first.");
+    const link=new URL(location.href);link.search="?customer="+slug;link.hash="peer="+cloudCode.value;
+    try{await navigator.clipboard.writeText(link.href);cloudInfo.textContent="Invitation link copied.";}catch{prompt("Copy private invitation link",link.href);}
+  });
+  window.addEventListener("pagehide",()=>{cloudController?.abort();signalSocket?.close();channel?.close();pc?.close();});
 }
 try{init();}catch(e){console.error("Practice transfer:",e.message);}
