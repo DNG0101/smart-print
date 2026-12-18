@@ -34,21 +34,40 @@ jobs:
             npm test
             cd ..
           done
-          CHROME=$(which google-chrome) node smart-print/tests/browser.mjs
+          export CHROME="$(command -v google-chrome)"
+          node smart-print/tests/browser.mjs
           python3 -m http.server 8008 --bind 127.0.0.1 &
-          trap 'kill "$!"' EXIT
-          CHROME=$(which google-chrome) node smart-print/tests/demo.mjs
-          CHROME=$(which google-chrome) node smart-print/tests/peer-practice.mjs
-          CHROME=$(which google-chrome) node smart-print/tests/auto-practice.mjs
+          preview_pid=$!
+          cleanup() {
+            local result=$?
+            kill "$preview_pid" 2>/dev/null || true
+            wait "$preview_pid" 2>/dev/null || true
+            return "$result"
+          }
+          trap cleanup EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
+          node smart-print/tests/demo.mjs
+          node smart-print/tests/peer-practice.mjs
+          node smart-print/tests/auto-practice.mjs
       - name: Build and smoke-test the production container
         working-directory: smart-print
         run: |
           set -euo pipefail
           docker build -t smart-print:check .
+          cleanup() {
+            local result=$?
+            if [ "$result" -ne 0 ]; then
+              docker logs --tail 100 print-check 2>&1 || true
+            fi
+            docker rm -f print-check >/dev/null 2>&1 || true
+            docker volume rm check-volume >/dev/null 2>&1 || true
+            return "$result"
+          }
+          trap cleanup EXIT
           docker run -d --name print-check -p 127.0.0.1:3111:3100 -v check-volume:/data -e ORIGIN=https://preview.invalid -e MAIL_FROM=check@example.invalid -e RESEND_API_KEY=disabled-for-smoke-test smart-print:check
-          trap 'docker rm -f print-check; docker volume rm check-volume' EXIT
-          curl --retry 5 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:3111/healthz | grep -q ok
+          curl --retry 12 --retry-all-errors --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:3111/healthz | grep -qx ok
           for app in auth smart-print; do
-            curl -fsS -H 'Host: preview.invalid' "http://127.0.0.1:3111/$app/" | grep -q 'Smart Print'
+            page=$(curl --max-time 5 -fsS -H 'Host: preview.invalid' "http://127.0.0.1:3111/$app/")
+            grep -q 'Smart Print' <<< "$page"
           done
           docker exec print-check test -s /data/private.sqlite

@@ -34,6 +34,13 @@ jobs:
           npm ci --prefix smart-print --ignore-scripts
           python3 -m http.server 8008 --bind 127.0.0.1 &
           pid=$!
-          trap 'kill "$pid"' EXIT
-          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
-          CHROME=$(which google-chrome) node smart-print/tests/cloud-live.mjs
+          cleanup() {
+            local result=$?
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return "$result"
+          }
+          trap cleanup EXIT
+          curl --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
+          export CHROME="$(command -v google-chrome)"
+          node smart-print/tests/cloud-live.mjs
