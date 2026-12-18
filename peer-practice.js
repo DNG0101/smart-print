@@ -1,7 +1,7 @@
 import { defaults, quote } from "./public/pricing.js";
 import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
 import qrcode from "./qr.js";
-import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize} from "./test-document.js";
+import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize,batchManifest,validateBatchManifest,manifestBytes,verifyBatch,mime,maxTestFiles} from "./test-document.js";
 import {preview,printDocument,printInstructions} from "./public/files.js";
 import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
 import {listenShop,findShop} from "./pilot-peer.js";
@@ -157,6 +157,7 @@ async function init(){
   const get=id=>section.querySelector("#peer-"+id), status=s=>get("status").textContent=s;
   let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController, privateChannel=false, incomingTest=null, sendingTest=null;
   let selectedFile, selectedManifest, selectionVersion=0, shopController=null, pilotConnection=null;
+  const additionalForms=[];
   if(pilot){
     section.querySelector("h2").textContent=merchant?"Merchant order queue":"Send a print test order";
     section.querySelector("p").textContent=merchant?"Stay online to receive non-sensitive test documents at this shop's permanent customer link.":"Select a non-sensitive test document, customize and submit. The merchant must be online and approve it.";
@@ -175,28 +176,58 @@ async function init(){
     form.elements.mode.add(new Option("Grayscale","gray"));
     form.elements.mode.add(new Option("Mixed colour / monochrome","mixed"));
     form.elements.binding.add(new Option("Double-sided (short edge)","short"));
-    testBox.querySelector("h3").textContent="Select document and submit";
+    testBox.querySelector("h3").textContent="Select documents and submit";
+    const input=testBox.querySelector("#test-file");input.multiple=true;
+    const info=document.createElement("p");info.textContent="Select up to 5 non-sensitive test documents, each at most 1 MiB. Each document has independent print settings.";
+    testBox.prepend(info);
+    const others=document.createElement("div");others.id="additional-options";testBox.querySelector("#test-quote").before(others);
+    input.addEventListener("change",()=>{
+      others.replaceChildren();additionalForms.length=0;
+      const list=Array.from(input.files);
+      for(let i=1;i<Math.min(list.length,maxTestFiles);i++){
+        const field=document.createElement("section"),name=document.createElement("h4");
+        name.textContent="Document "+(i+1)+" — "+list[i].name;
+        const copy=form.cloneNode(true);copy.removeAttribute("id");
+        for(const el of copy.querySelectorAll("[id]"))el.removeAttribute("id");
+        copy.onsubmit=e=>e.preventDefault();
+        field.append(name,copy);others.append(field);additionalForms.push(copy);
+        copy.addEventListener("input",()=>void updateTestQuote());
+      }
+      if(list.length){info.textContent="Document 1 — "+list[0].name+". Use the print settings above for this document; configure other documents below.";}
+    });
+    const msg=testBox.querySelector("p");if(msg)msg.textContent="Choose up to 5 generated, non-sensitive test documents. Maximum 1 MiB each. No actual commercial transactions.";
   }
-  function testOptions(){
-    const f=Object.fromEntries(new FormData(document.querySelector("#body form")));
+  function testOptions(form=document.querySelector("#body form")){
+    const f=Object.fromEntries(new FormData(form));
     return {copies:Number(f.copies),range:f.range||"",mode:f.mode,mixed:f.mixed||"",size:f.size||"A4",nup:Number(f.nup),orientation:f.orientation||"auto",paper:f.paper||"plain",finish:f.finish||"none",binding:f.binding};
   }
   async function updateTestQuote(){
     const v=++selectionVersion;
-    selectedFile=testBox.querySelector("#test-file").files[0];selectedManifest=null;
+    const list=Array.from(testBox.querySelector("#test-file").files);
+    selectedFile=null;selectedManifest=null;
     const output=testBox.querySelector("#test-quote");
-    if(!selectedFile){output.textContent="Choose a test file.";return;}
+    if(!list.length){output.textContent="Choose a test file.";return;}
+    output.textContent="Checking documents and calculating amount…";
     try{
-      const manifest=await describeTestFile(selectedFile,testOptions());
-      if(v!==selectionVersion)return;
-      selectedManifest=manifest;
-      const q=quote([manifest.item],defaults);
-      output.textContent=manifest.name+" · "+manifest.item.count+" actual source pages · "+q.sides+" printed sides · "+q.sheets+" sheets · ₹"+(manifest.total/100).toFixed(2);
+      if(list.length>(pilot?maxTestFiles:1))throw Error("Too many documents.");
+      const manifests=[];
+      for(const [i,file] of list.entries()){
+        manifests.push(await describeTestFile(file,testOptions(i===0?document.querySelector("#body form"):additionalForms[i-1])));
+        if(v!==selectionVersion)return;
+      }
+      const manifest=manifests.length===1?manifests[0]:batchManifest(manifests);
+      selectedFile=list.length===1?list[0]:new Blob(list);selectedManifest=manifest;
+      const q=quote(manifests.map(m=>m.item),defaults);
+      output.replaceChildren();
+      for(const m of manifests){
+        const line=document.createElement("div");line.textContent=m.name+" · "+m.item.count+" actual source pages · ₹"+(m.total/100).toFixed(2);output.append(line);
+      }
+      const total=document.createElement("strong");total.textContent="Total: ₹"+(manifest.total/100).toFixed(2)+" · "+q.sides+" printed sides · "+q.sheets+" sheets";output.append(total);
     }catch(e){if(v===selectionVersion)output.textContent=e.message;}
   }
   if(!merchant){
     testBox.querySelector("#test-file").addEventListener("change",updateTestQuote);
-    document.querySelector("#body form").addEventListener("input",()=>{if(selectedFile)void updateTestQuote();});
+    document.querySelector("#body form").addEventListener("input",()=>{if(testBox.querySelector("#test-file").files.length)void updateTestQuote();});
   }
   const action=(label,fn)=>{
     const b=document.createElement("button");b.type="button";b.textContent=label;get("buttons").append(b);
@@ -209,21 +240,28 @@ async function init(){
     for(const order of (await stored()).sort((a,b)=>b.created-a.created)){
       const row=document.createElement("article"), title=document.createElement("h3");
       title.textContent=(order.manifest?"Received test document token ":"Received practice token ")+order.token;
-      const detail=document.createElement("p");
-      detail.textContent=order.manifest
-        ? order.manifest.name+" · "+order.manifest.item.count+" pages · "+order.manifest.item.copies+" copies · "+order.manifest.item.mode+" · "+order.manifest.item.binding+" · "+order.manifest.item.nup+" pages per side · ₹"+(order.manifest.total/100).toFixed(2)
-        : "Verified sample document · ₹"+(price(order.settings)/100).toFixed(2);
-      const item=order.manifest?.item||{...order.settings,count:1,range:"",mixed:"",size:"A4",nup:1,orientation:"auto",paper:"plain",finish:"none",kind:"txt"};
-      const print=document.createElement("button");print.type="button";print.className="primary";print.textContent="Print directly";
-      print.onclick=async()=>{print.disabled=true;try{if(confirm(printInstructions(item)))await printDocument(order.document,item);}catch(e){status(e.message);}finally{print.disabled=false;}};
-      const b=document.createElement("button");b.textContent="Preview document";
-      b.onclick=()=>preview(order.document,item).catch(e=>status(e.message));
-      const hint=document.createElement("p");hint.textContent="Print directly in the browser; no download required. Confirm printer and duplex settings in the dialog.";
-      row.append(title,detail,print,b,hint);
+      row.append(title);
+      const docs=order.manifest?.files||[order.manifest||null];
+      let offset=0;
+      for(const manifest of docs){
+        const item=manifest?.item||{...order.settings,count:1,range:"",mixed:"",size:"A4",nup:1,orientation:"auto",paper:"plain",finish:"none",kind:"txt"};
+        const blob=order.manifest?.files?order.document.slice(offset,offset+item.bytes,mime[item.kind]):order.document;
+        offset+=item.bytes||0;
+        const detail=document.createElement("p");
+        detail.textContent=manifest?manifest.name+" · "+item.count+" pages · "+item.copies+" copies · "+item.mode+" · "+item.binding+" · "+item.size+" · "+item.nup+" pages per side · ₹"+(manifest.total/100).toFixed(2):"Verified sample document · ₹"+(price(order.settings)/100).toFixed(2);
+        const print=document.createElement("button");print.type="button";print.className="primary";print.textContent="Print directly";
+        print.disabled=pilot&&["Cancelled","Collected"].includes(order.state);
+        print.onclick=async()=>{print.disabled=true;try{if(confirm(printInstructions(item)))await printDocument(blob,item);}catch(e){status(e.message);}finally{print.disabled=pilot&&["Cancelled","Collected"].includes(order.state);}};
+        const previewButton=document.createElement("button");previewButton.textContent="Preview document";
+        previewButton.onclick=()=>preview(blob,item).catch(e=>status(e.message));
+        const group=document.createElement("section");group.append(detail,print,previewButton);row.append(group);
+      }
+      const hint=document.createElement("p");hint.textContent="Order total ₹"+((order.manifest?.total??price(order.settings))/100).toFixed(2)+". Print directly in the browser; no download required. Confirm printer settings in the dialog.";
+      row.append(hint);
       if(pilot){
         const state=order.state||"Delivered",tag=document.createElement("p");
         tag.textContent="Order status: "+state;row.prepend(tag);
-        if(["Cancelled","Collected"].includes(state))print.disabled=true;
+
         const next={Delivered:["Start printing","Printing"],Printing:["Confirm printed · Ready","Ready"],Ready:["Confirm collection","Collected"]}[state];
         const advance=(label,target)=>{
           const button=document.createElement("button");button.type="button";button.textContent=label;
@@ -257,12 +295,12 @@ async function init(){
       chain=chain.then(async()=>{
         if(channel!==dc)return;
         if(typeof e.data==="string"){
-          if(e.data.length>4096)throw Error("Invalid message");
+          if(e.data.length>16384)throw Error("Invalid message");
           const message=JSON.parse(e.data);
           if(privateChannel && message.type==="test-offer" && merchant){
             if(expected||incomingTest||received||!/^[-a-f0-9]{36}$/.test(message.id)||message.slug!==slug)throw Error("Invalid test order");
-            const manifest=validateTestManifest(message.manifest);
-            if(!confirm("Receive non-sensitive test document "+manifest.name+" for ₹"+(manifest.total/100).toFixed(2)+"?")){dc.send(JSON.stringify({type:"test-decline",id:message.id}));return;}
+            const manifest=message.manifest?.files&&pilot?validateBatchManifest(message.manifest):validateTestManifest(message.manifest);
+            if(!confirm("Receive non-sensitive test order ("+(manifest.files?.length||1)+" document(s)) for ₹"+(manifest.total/100).toFixed(2)+"?")){dc.send(JSON.stringify({type:"test-decline",id:message.id}));return;}
             if(channel!==dc)return;
             incomingTest={id:message.id,manifest,parts:[],offset:0};
             dc.send(JSON.stringify({type:"test-next",id:message.id,offset:0}));
@@ -293,12 +331,12 @@ async function init(){
         }else{
           if(privateChannel && merchant && incomingTest){
             const job=incomingTest;
-            if(received||!(e.data instanceof ArrayBuffer)||e.data.byteLength!==Math.min(frameSize,job.manifest.item.bytes-job.offset))throw Error("Invalid test file chunk");
+            if(received||!(e.data instanceof ArrayBuffer)||e.data.byteLength!==Math.min(frameSize,manifestBytes(job.manifest)-job.offset))throw Error("Invalid test file chunk");
             job.parts.push(e.data);job.offset+=e.data.byteLength;
-            if(job.offset<job.manifest.item.bytes){
+            if(job.offset<manifestBytes(job.manifest)){
               dc.send(JSON.stringify({type:"test-next",id:job.id,offset:job.offset}));return;
             }
-            const blob=await verifyTestFile(job.manifest,job.parts);
+            const blob=job.manifest.files?await verifyBatch(job.manifest,job.parts):await verifyTestFile(job.manifest,job.parts);
             if(channel!==dc)return;
             const order=await storeOrder(job.id,null,blob,job.manifest);
             if(channel!==dc)return;
@@ -365,13 +403,13 @@ async function init(){
       await pc.setRemoteDescription(decode(get("in").value,"answer"));
       if(channel?.readyState!=="open")status("Connecting…");
     });
-    const sendTest=document.createElement("button");sendTest.type="button";sendTest.textContent="Submit test document";testBox.append(sendTest);
+    const sendTest=document.createElement("button");sendTest.type="button";sendTest.textContent=pilot?"Submit test order":"Submit test document";testBox.append(sendTest);
     sendTest.onclick=async()=>{
       sendTest.disabled=true;
       try{
         if(!testBox.querySelector("#test-consent").checked||!selectedManifest||!selectedFile)throw Error("Choose a test file and confirm it contains no private data.");
         const manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
-        if(!confirm("Submit this test order for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
+        if(!confirm("Submit "+(manifest.files?.length||1)+" document(s) for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
         if(pilot){
           if(sent&&!received&&channel?.readyState==="open")throw Error("An order is still being transferred.");
           pilotConnection?.abort();reset();

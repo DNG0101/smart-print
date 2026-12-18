@@ -31,3 +31,29 @@ export async function verifyTestFile(manifest,parts){
   if(meta.sha!==item.sha || meta.count!==item.count)throw Error("Document integrity or page-count mismatch");
   return blob;
 }
+
+// One bounded order, with independent options for every document.
+export const maxTestFiles=5;
+export function batchManifest(documents){
+ if(!Array.isArray(documents)||documents.length<1||documents.length>maxTestFiles)throw Error("Choose 1–5 test documents");
+ const files=documents.map(validateTestManifest);
+ const q=quote(files.map(f=>f.item),defaults);
+ return {files,bytes:q.bytes,total:q.total};
+}
+export function validateBatchManifest(manifest){
+ const m=batchManifest(manifest?.files);
+ if(m.total!==manifest.total||m.bytes!==manifest.bytes)throw Error("Incorrect order amount or size");
+ return m;
+}
+export function manifestBytes(manifest){return manifest.files?manifest.bytes:manifest.item.bytes;}
+export async function verifyBatch(manifest,parts){
+ const checked=validateBatchManifest(manifest),blob=new Blob(parts);
+ if(blob.size!==checked.bytes)throw Error("Incorrect combined order size");
+ let offset=0;
+ for(const file of checked.files){
+   const end=offset+file.item.bytes;
+   await verifyTestFile(file,[blob.slice(offset,end)]);
+   offset=end;
+ }
+ return blob;
+}
