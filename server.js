@@ -221,7 +221,7 @@ function api(op, b, req, res) {
       check(transitions[j.status]?.includes(b.status), "Invalid order change");
       if (b.status === "Printing")
         check(
-          j.receiver === u.device || b.local === true,
+          j.receiver === u.device,
           "Use the receiving device",
         );
       run(

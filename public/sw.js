@@ -1,4 +1,4 @@
-const cacheName = "smart-print-shell-v1";
+const cacheName = "smart-print-shell-v2";
 const shell = [
   "./",
   "./app.js",
@@ -7,11 +7,18 @@ const shell = [
   "./storage.js",
   "./files.js",
   "./icon.svg",
+  "./app.webmanifest",
+  "./pdf.min.mjs",
+  "./pdf.worker.min.mjs",
+  "./layout.js",
   "/auth/style.css",
 ];
 self.addEventListener("install", (event) =>
   event.waitUntil(caches.open(cacheName).then((c) => c.addAll(shell))),
 );
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.delete("smart-print-shell-v1"));
+});
 self.addEventListener("fetch", (event) => {
   const r = event.request,
     url = new URL(r.url);

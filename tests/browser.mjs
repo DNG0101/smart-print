@@ -39,6 +39,12 @@ try {
   await m.fill("[name=password]", password);
   await click(m, "Merchant login");
   await wait(m, "Order queue");
+  await click(m, "Pause receiving");
+  await wait(m, "Resume receiving");
+  await m.reload();
+  await wait(m, "Order queue");
+  await wait(m, "Resume receiving");
+  await click(m, "Resume receiving");
   await m.locator("#config summary").click();
   await m.selectOption("[name=retention]", "-1");
   await m.uncheck("[name=offerA3]");

@@ -72,7 +72,7 @@ async function api(op, data = {}) {
     throw Error("Session ended");
   }
   const result = await r.json();
-  if (!r.ok) throw Error(result.error);
+  if (!r.ok) throw Object.assign(Error(result.error || "Request failed"), { status: r.status });
   return result;
 }
 function download(name, blob) {
@@ -262,7 +262,24 @@ async function customer() {
     true,
   );
   async function submit(d) {
-    await api("submit", d);
+    try {
+      await api("submit", d);
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      const latest = await api("shop");
+      let revised;
+      try {
+        revised = quote(d.files, latest.rates);
+      } catch (err) {
+        throw Error("Shop options changed. Discard this draft and select the files and options again. " + err.message);
+      }
+      if (!latest.rates.open) throw Error("Shop is not accepting orders.");
+      if (!confirm("Shop prices changed. Previous " + money(d.total) + " · New " + money(revised.total) + ". Submit at the new price?")) return;
+      const next = { ...d, files: revised.items, total: revised.total, version: latest.version };
+      await put(root + "draft:" + d.id, next);
+      Object.assign(d, next);
+      await api("submit", d);
+    }
     location.hash = d.id + "." + d.secret;
     location.reload();
   }
@@ -466,7 +483,7 @@ async function dashboard() {
   await unlock((await api("vault")).material);
   let jobs = [],
     signature = "",
-    receiving = true,
+    receiving = localStorage.getItem("smart-print:paused:" + shop.id) !== "1",
     loaded = false;
   main.innerHTML = `<span class=tag>Merchant workspace</span><h1>${esc(shop.name)}</h1><div id=tools></div><details id=config><summary>Prices, availability & retention</summary><p>Enter prices in paise. 100 paise = ₹1. Paper surcharges apply per sheet. Finish charges apply per copy. One colour page makes the whole side colour.</p><form><div class=grid></div><button class=primary>Save configuration</button></form></details><details id=storage><summary>Local Storage Management</summary><output></output><p>Clearing files keeps server order details. Browser eviction can also remove files. External downloads and printer queues must be cleared separately.</p></details><details id=stats><summary>Business summary</summary><div class=row><label>From<input type=date id=from></label><label>Through<input type=date id=to></label></div><pre></pre></details><h2>${t("Order queue", "ఆర్డర్లు", "ऑर्डर कतार")}</h2><div class=row><label>Search<input id=search placeholder="Token or reference"></label><label>Status<select id=filter><option>All</option><option>Pending</option><option>Delivered</option><option>Accepted</option><option>Printing</option><option>Ready</option><option>Collected</option><option>Cancelled</option><option>Expired</option></select></label></div><div id=list></div>`;
   const store = $("#storage"),
@@ -508,10 +525,12 @@ async function dashboard() {
     location.replace("/auth/");
   };
   button(tools, "Log out", logout);
-  button(tools, "Pause receiving", (b) => {
+  button(tools, receiving ? "Pause receiving" : "Resume receiving", async (b) => {
     receiving = !receiving;
+    localStorage.setItem("smart-print:paused:" + shop.id, receiving ? "0" : "1");
     b.textContent = receiving ? "Pause receiving" : "Resume receiving";
     if (!receiving) for (const stop of live.values()) stop();
+    await api("queue", { receive: receiving });
   });
   if ("Notification" in window)
     button(tools, "Enable alerts", async (b) => {
@@ -634,9 +653,15 @@ async function dashboard() {
   const done = (j) => ["Collected", "Cancelled", "Expired"].includes(j.status);
   async function clear(mode, signout = false) {
     const size = await usage();
-    const active = jobs
-      .filter((j) => !done(j))
+    const current = await api("queue", { receive: false });
+    const local = await keys(root);
+    const active = current
+      .filter((j) => !done(j) && local.some((k) => k.startsWith(root + j.id + ":")))
       .map((j) => j.token || j.id.slice(0, 8));
+    if (mode === "all" && active.length) {
+      await api("queue", { receive: receiving });
+      throw Error("Active orders still have local documents: " + active.join(", ") + ". Complete or cancel them before clearing all data. Use Delete completed files to free space now.");
+    }
     if (
       !confirm(
         (mode === "all"
@@ -647,19 +672,36 @@ async function dashboard() {
             ". Delivered files may be permanently lost."
           : "Delete " + mode + " files?") + " Server records remain.",
       )
-    )
+    ) {
+      await api("queue", { receive: receiving });
       return;
+    }
     stopped = true;
     for (const stop of live.values()) stop();
+    try {
     await serial(root, async () => {
       if (mode === "all") {
+        // Recheck after transfers have stopped and the storage lock is held.
+        const latest = await api("queue", { receive: false });
+        const remaining = await keys(root);
+        if (latest.some((j) => !done(j) && remaining.some((k) => k.startsWith(root + j.id + ":")))) {
+          throw Error("An active order arrived during cleanup. Reload the dashboard and complete it first.");
+        }
         await remove(root);
-        if (window.caches) await caches.delete("smart-print-shell-v1");
+        if (window.caches) {
+          await caches.delete("smart-print-shell-v1");
+          await caches.delete("smart-print-shell-v2");
+        }
       } else if (mode === "temporary") {
         for (const k of await keys(root))
           if (k.includes(":part:")) await removeOne(k);
-      } else for (const j of jobs.filter(done)) await remove(root + j.id + ":");
+      } else for (const j of current.filter(done)) await remove(root + j.id + ":");
     });
+    } catch (e) {
+      stopped = false;
+      await api("queue", { receive: receiving }).catch(() => {});
+      throw e;
+    }
     channel?.postMessage("clear");
     if (signout) return logout();
     await api("auth/me");
@@ -866,7 +908,7 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
           true,
         );
       if (j.status === "Delivered") step("Accept order", "Accepted");
-      if (["Delivered", "Accepted"].includes(j.status) && available)
+      if (["Delivered", "Accepted"].includes(j.status) && available && j.receiver === user.device)
         step("Start printing", "Printing");
       if (j.status === "Printing") {
         step("Confirm printed · Ready", "Ready");
@@ -874,7 +916,7 @@ B&W sides ${sum((j) => j.quote.sides - j.quote.colour)} · Colour ${sum((j) => j
       }
       if (j.status === "Ready") {
         step("Confirm collection", "Collected");
-        if (available) step("Reprint", "Printing");
+        if (available && j.receiver === user.device) step("Reprint", "Printing");
       }
       if (["Pending", "Delivered", "Accepted"].includes(j.status))
         step("Reject order", "Cancelled");

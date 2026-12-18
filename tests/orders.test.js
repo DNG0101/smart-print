@@ -131,6 +131,8 @@ test("shop boundaries, immutable quotes, scoped tickets and concurrent acknowled
       const result = await ack();
       assert.equal(result.quote.total, 100);
       assert.equal((await ack()).token, result.token);
+      // The other tenant cannot claim a file is local to bypass authorization.
+      await call("print/status", { id: data.id, slug, revision: result.revision, status: "Printing", local: true }, b, 401);
       await call(
         "print/status",
         { id: data.id, slug, revision: 0, status: "Printing" },

@@ -103,3 +103,7 @@ QR encoding uses qrcode-generator 1.4.4 by Kazuhiko Arase (MIT), vendored as qr.
 ### Live entry links and session continuity
 
 Once a verified HTTPS host is available, set the public, non-secret `origin` in the auth repository's `deployment.json`. Both GitHub Pages previews then offer a link to the same live application, preserving the selected shop or account route. Until configured, the Pages URLs are sample-only; no real credentials or documents should be entered there. Merchant queue heartbeats renew eligible remembered sessions without changing the device ID or invalidating an in-progress WebSocket. Availability is tracked per receiving device, and interrupted transfers validate saved chunk checkpoints before resuming.
+
+### Safe cleanup, price changes and receiving preferences
+
+The receiving pause setting survives refreshes on the current browser. If a saved customer draft has an outdated price, the user must explicitly accept the new quote before retrying; unsupported changed options require a new draft. Clear All Local Data keeps a valid session but refuses to delete the only local files of active orders; complete or cancel those orders first. Completed-file cleanup is available independently. Starting a print or reprint is restricted to the session that received the order; after session revocation a fresh order may be necessary. The offline shell includes local PDF modules, but receiving and tracking still require a connection.

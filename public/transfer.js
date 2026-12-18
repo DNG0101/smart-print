@@ -153,7 +153,9 @@ export function connect({
         transport = channel;
       }
       if (!transport) throw Error("Channel unavailable");
-      await request();
+      await serial(root, async () => {
+        if (!closed) await request();
+      });
     }
   }
   const aad = (dir, index, pos) =>
@@ -232,6 +234,7 @@ export function connect({
         }
         hashes.push(metadata.sha);
       }
+      if (closed) return;
       await ack(hashes);
       stop();
       return;
