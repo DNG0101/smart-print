@@ -46,13 +46,17 @@ try{
  await merchant.getByRole("button",{name:"Merchant login"}).click();
  await merchant.getByText("Shop online · accepting test orders",{exact:true}).waitFor();
  // The original customer page discovers the correct merchant automatically, with no reload or code.
- await customer.locator("#merchant-availability[data-state=verified]").waitFor();
+ await customer.locator("#merchant-availability[data-state=verified][data-connection=open]").waitFor();
+ const secondCustomer=await b.newPage();
+ await secondCustomer.goto(customerUrl);
+ await secondCustomer.locator("#merchant-availability[data-state=verified][data-connection=open]").waitFor();
+ assert.equal(await customer.locator("#merchant-availability[data-connection=open]").count(),1);
  assert.equal(await customer.getByRole("button",{name:"Create customer offer",exact:true}).count(),0);
  assert.equal(await customer.locator(".advanced-print").first().evaluate(e=>e.open),false);
  assert.equal(await customer.locator("#test-file").isVisible(),true);
  assert.equal(await customer.getByRole("button",{name:"Submit test order",exact:true}).isVisible(),true);
  await otherCustomer.goto(otherCustomerUrl);
- await otherCustomer.locator("#merchant-availability[data-state=verified]").waitFor();
+ await otherCustomer.locator("#merchant-availability[data-state=verified][data-connection=open]").waitFor();
  // A separate customer browser cannot log in as the merchant.
  const outsider=await b.newPage();
  await outsider.goto(merchantUrl);
@@ -71,10 +75,15 @@ try{
  await customer.waitForFunction(()=>document.querySelector("#test-quote")?.textContent.includes("Total: ₹5.00"));
  await customer.locator("#test-consent").check();
  merchant.on("dialog",d=>d.accept());customer.on("dialog",d=>d.accept());
+ // Ensure submission reuses the pre-established channel and makes no new PeerJS connection.
+ await customer.evaluate(()=>{window.__newPeers=0;const original=window.Peer;window.Peer=new Proxy(original,{construct(target,args){window.__newPeers++;return Reflect.construct(target,args);}});});
  await customer.getByRole("button",{name:"Submit test order"}).click();
  await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
  await merchant.getByRole("heading",{name:/Received test document token/}).waitFor();
  assert.deepEqual(await receivedBytes(merchant),Buffer.concat([content,second]));
+ assert.equal(await customer.evaluate(()=>window.__newPeers),0);
+ assert.equal(await secondCustomer.locator("#merchant-availability[data-connection=open]").count(),1);
+ await secondCustomer.close();
  assert.equal(await otherMerchant.locator("#peer-orders article").count(),0);
  // Independent customer B delivers only to B; the customer never enters a pairing code.
  const bContent=Buffer.from("Synthetic document for shop B only\n");
@@ -114,5 +123,5 @@ try{
  await merchant.getByRole("heading",{name:"Merchant order queue"}).waitFor();
  assert.equal(await merchant.locator("#peer-orders article").count(),0);
  assert.equal(await merchant.getByRole("button",{name:"Merchant login"}).count(),0);
- console.log("Two-shop isolation, offline auto-discovery recovery, cryptographic identity, multi-document transfer, direct print and remembered cleanup passed");
+ console.log("Immediate authenticated channels, simultaneous idle customers, reuse on submit, two-shop isolation, recovery, multi-document transfer, direct print and cleanup passed");
 }catch(e){for(const [role,p] of [["merchant",merchant],["customer",customer]])console.error(role,(await p.locator("body").innerText()).slice(-2000));throw e;}finally{await b.close();}

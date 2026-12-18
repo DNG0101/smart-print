@@ -7,7 +7,7 @@ Status of the **public GitHub.io pilot**, not the hosted server. No release is d
 | Advertisement and account creation routes | Local educational pilot | Auth create and existing routes |
 | Central merchant registry, verified email, password reset, revocation, cross-device login | BLOCKED | Requires trusted deployed identity backend; never publish credentials or PAT |
 | Unique customer and merchant links and QR | Implemented | Permanent shop test |
-| Automatic shop-specific pairing | Implemented; new live test pending | URL-bound signature, passive availability check, automatic retry, two-shop isolation; no manual invitations |
+| Automatic shop-specific pairing | Implemented; new live test pending | URL-bound signature, immediate persistent verified data channel, reuse on submit, automatic retry, two-shop isolation; no manual invitations |
 | Customer without login | Implemented | Separate browser context |
 | Multiple documents, independent settings, one total and token | Implemented; previous CI passed | PDF + TXT permanent shop test |
 | Merchant-specific prices | BLOCKED | Public pilot uses fixed rates; hosted app uses stored merchant settings |

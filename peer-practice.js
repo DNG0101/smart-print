@@ -4,7 +4,7 @@ import qrcode from "./qr.js";
 import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize,batchManifest,validateBatchManifest,manifestBytes,verifyBatch,mime,maxTestFiles} from "./test-document.js";
 import {preview,printDocument,printInstructions} from "./public/files.js";
 import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
-import {listenShop,findShop,probeShop} from "./pilot-peer.js";
+import {listenShop,findShop} from "./pilot-peer.js";
 
 const params = new URLSearchParams(location.search);
 const merchant = params.has("merchant");
@@ -164,50 +164,73 @@ async function init(){
   let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket, cloudController, privateChannel=false, incomingTest=null, sendingTest=null;
   let selectedFile, selectedManifest, selectionVersion=0, shopController=null, pilotConnection=null;
   const additionalForms=[];
-  let probeController=null,probeTimer=null,probeFailures=0,submitting=false,leaving=false;
+  let probeTimer=null,probeFailures=0,submitting=false,leaving=false;
+  let connecting=null,heartbeat=null,heartbeatAt=0;
+  const pilotSessions=new Set(),activeTransfers=new Set();
+  let clearing=false;
   const availability=document.createElement("p");
   availability.id="merchant-availability";availability.setAttribute("role","status");availability.setAttribute("aria-live","polite");
   const showAvailability=(state,message)=>{availability.dataset.state=state;availability.textContent=message;};
   function stopProbe(){
-    clearTimeout(probeTimer);probeTimer=null;probeController?.abort();probeController=null;
+    clearTimeout(probeTimer);probeTimer=null;
   }
   function scheduleProbe(delay){
-    clearTimeout(probeTimer);
+    stopProbe();
     if(!leaving&&!submitting)probeTimer=setTimeout(()=>void checkMerchant(),delay);
   }
-  async function checkMerchant(){
-    if(!pilot||merchant||leaving||submitting)return;
+  function startHeartbeat(dc){
+    clearInterval(heartbeat);heartbeatAt=Date.now();
+    heartbeat=setInterval(()=>{
+      if(channel!==dc||dc.readyState!=="open"){clearInterval(heartbeat);return;}
+      if(Date.now()-heartbeatAt>65000){dc.close();return;}
+      try{dc.send(JSON.stringify({type:"ping"}));}catch{dc.close();}
+    },20000);
+  }
+  function checkMerchant(){
+    if(!pilot||merchant||leaving)return Promise.resolve(null);
+    if(channel?.readyState==="open")return Promise.resolve(channel);
+    if(connecting)return connecting;
     stopProbe();
     if(!navigator.onLine){
-      showAvailability("offline","Your device is offline. Rechecking automatically when internet returns.");
-      scheduleProbe(30000);return;
+      showAvailability("offline","No internet connection");
+      scheduleProbe(5000);return Promise.resolve(null);
     }
-    const controller=probeController=new AbortController();
-    if(!["verified","busy"].includes(availability.dataset.state))showAvailability("checking","Connecting to your shop…");
-    try{
-      const found=await probeShop(slug,controller.signal);
-      if(controller!==probeController||controller.signal.aborted)return;
-      probeFailures=0;
-      showAvailability(found.available?"verified":"busy",found.available?"Shop online":"Shop busy — please wait");
-      scheduleProbe(30000);
-    }catch(e){
-      if(controller!==probeController||controller.signal.aborted)return;
-      if(/identity verification/.test(e.message)){
-        showAvailability("rejected","Shop could not be verified. No files sent.");
-        return;
+    pilotConnection?.abort();
+    const controller=pilotConnection=new AbortController();
+    showAvailability("checking","Connecting…");
+    const task=(async()=>{
+      try{
+        const dc=await findShop(slug,controller.signal,()=>{});
+        if(controller!==pilotConnection||controller.signal.aborted||leaving){dc.close();return null;}
+        reset();bind(dc,true);probeFailures=0;
+        availability.dataset.connection="open";
+        showAvailability("verified","Connected to shop");
+        startHeartbeat(dc);
+        return dc;
+      }catch(e){
+        if(controller!==pilotConnection||controller.signal.aborted)return null;
+        availability.dataset.connection="closed";
+        if(/identity verification/.test(e.message)){
+          showAvailability("rejected","Shop verification failed");
+          return null;
+        }
+        probeFailures++;
+        showAvailability("offline","Shop unavailable — retrying");
+        scheduleProbe(Math.min(30000,2000*2**Math.min(probeFailures-1,4)));
+        return null;
       }
-      probeFailures++;
-      showAvailability("offline","Shop offline — reconnecting automatically");
-      scheduleProbe(Math.min(30000,5000*2**Math.min(probeFailures-1,3)));
-    }
+    })();
+    connecting=task;
+    task.finally(()=>{if(connecting===task)connecting=null;});
+    return task;
   }
   function resumeDiscovery(){
     submitting=false;
-    if(pilot&&!merchant&&!leaving)scheduleProbe(1000);
+    if(pilot&&!merchant&&!leaving&&channel?.readyState!=="open")scheduleProbe(1000);
   }
   if(pilot){
     section.querySelector("h2").textContent=merchant?"Merchant order queue":"Print order";
-    section.querySelector("p").textContent=merchant?"Keep this page open to receive orders.":"Choose your files, check the price and submit.";
+    section.querySelector("p").textContent=merchant?"Keep this page open.":"";
     for(const label of section.querySelectorAll("label"))label.hidden=true;
     if(!merchant){
       section.querySelector("h2").after(availability);
@@ -230,13 +253,13 @@ async function init(){
     form.elements.mode.add(new Option("Grayscale","gray"));
     form.elements.mode.add(new Option("Mixed colour / monochrome","mixed"));
     form.elements.binding.add(new Option("Double-sided (short edge)","short"));
-    testBox.querySelector("h3").textContent="1. Choose documents";
+    testBox.querySelector("h3").hidden=true;
     const picker=testBox.querySelector("#test-file").closest("label");
     picker.firstChild.textContent="Select files";
     const consent=testBox.querySelector("#test-consent").closest("label");
     consent.className="test-consent";
     const body=document.querySelector("#body");
-    body.querySelector("h2").textContent="2. Print settings";
+    body.querySelector("h2").textContent="Print settings";
     body.querySelectorAll("section")[1].remove();
     picker.after(body);
     const amount=testBox.querySelector("#test-quote");
@@ -258,11 +281,11 @@ async function init(){
         field.append(name,copy);others.append(field);additionalForms.push(copy);
         copy.addEventListener("input",()=>void updateTestQuote());
       }
-      info.textContent=list.length?list.length+" file(s) selected · first file: "+list[0].name:"Up to 5 files, 1 MiB each. PDF, TXT and images.";
+      info.textContent=list.length?list.length+" file(s) selected":"PDF, TXT, images · 5 files · 1 MiB each";
     });
     const msg=testBox.querySelector("p");if(msg)msg.textContent="Up to 5 files, 1 MiB each. PDF, TXT and images.";
     const paragraphs=testBox.querySelectorAll(":scope > p");for(const p of paragraphs)if(p!==info)p.hidden=true;
-    info.textContent="Up to 5 files, 1 MiB each. PDF, TXT and images.";
+    info.textContent="PDF, TXT, images · 5 files · 1 MiB each";
   }
   function testOptions(form=document.querySelector("#body form")){
     const f=Object.fromEntries(new FormData(form));
@@ -286,8 +309,12 @@ async function init(){
       selectedFile=list.length===1?list[0]:new Blob(list);selectedManifest=manifest;
       const q=quote(manifests.map(m=>m.item),defaults);
       output.replaceChildren();
-      for(const m of manifests){
-        const line=document.createElement("div");line.textContent=m.name+" · "+m.item.count+" actual source pages · ₹"+(m.total/100).toFixed(2);output.append(line);
+      if(manifests.length>1){
+        const details=document.createElement("details");details.innerHTML="<summary>Price details</summary>";
+        for(const m of manifests){
+          const line=document.createElement("div");line.textContent=m.name+" · "+m.item.count+" pages · ₹"+(m.total/100).toFixed(2);details.append(line);
+        }
+        output.append(details);
       }
       const total=document.createElement("strong");total.textContent="Total: ₹"+(manifest.total/100).toFixed(2)+" · "+q.sides+" printed sides · "+q.sheets+" sheets";output.append(total);
     }catch(e){if(v===selectionVersion)output.textContent=e.message;}
@@ -356,13 +383,62 @@ async function init(){
     previousPc?.close();expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
   }
+  function bindPilotMerchant(dc){
+    let job=null,closed=false,transferTimer=null,chain=Promise.resolve();
+    pilotSessions.add(dc);
+    const finish=()=>{clearTimeout(transferTimer);transferTimer=null;activeTransfers.delete(dc);job=null;};
+    const touch=()=>{clearTimeout(transferTimer);transferTimer=setTimeout(()=>dc.close(),90000);};
+    const close=()=>{closed=true;finish();pilotSessions.delete(dc);};
+    dc.onclose=close;
+    dc.onerror=()=>{close();dc.close();};
+    dc.onmessage=e=>{
+      chain=chain.then(async()=>{
+        if(closed)return;
+        if(typeof e.data==="string"){
+          if(e.data.length>16384)throw Error("Invalid order");
+          const m=JSON.parse(e.data);
+          if(m.type==="ping"){dc.send(JSON.stringify({type:"pong"}));return;}
+          if(m.type!=="test-offer"||job||m.slug!==slug||!/^[-a-f0-9]{36}$/.test(m.id))throw Error("Invalid order");
+          const manifest=m.manifest?.files?validateBatchManifest(m.manifest):validateTestManifest(m.manifest);
+          if(clearing||activeTransfers.size>=3){
+            dc.send(JSON.stringify({type:"test-decline",id:m.id,reason:"Shop busy. Please try again."}));return;
+          }
+          if(!confirm("Receive "+(manifest.files?.length||1)+" test document(s) for ₹"+(manifest.total/100).toFixed(2)+"?")){
+            dc.send(JSON.stringify({type:"test-decline",id:m.id}));return;
+          }
+          if(closed||dc.readyState!=="open")return;
+          activeTransfers.add(dc);job={id:m.id,manifest,parts:[],offset:0};touch();
+          dc.send(JSON.stringify({type:"test-next",id:job.id,offset:0}));
+          return;
+        }
+        if(!job||!(e.data instanceof ArrayBuffer)||e.data.byteLength!==Math.min(frameSize,manifestBytes(job.manifest)-job.offset))throw Error("Invalid file chunk");
+        const current=job;current.parts.push(e.data);current.offset+=e.data.byteLength;touch();
+        if(current.offset<manifestBytes(current.manifest)){
+          dc.send(JSON.stringify({type:"test-next",id:current.id,offset:current.offset}));return;
+        }
+        const blob=current.manifest.files?await verifyBatch(current.manifest,current.parts):await verifyTestFile(current.manifest,current.parts);
+        if(closed||job!==current)return;
+        const order=await storeOrder(current.id,null,blob,current.manifest);
+        if(closed||job!==current){await render();return;}
+        finish();
+        dc.send(JSON.stringify({type:"receipt",id:current.id,token:order.token,total:current.manifest.total}));
+        status("New order · "+order.token);await render();
+      }).catch(e=>{status(e.message);close();dc.close();});
+    };
+  }
   function bind(dc,verifiedInvitation=false){
     channel=dc;privateChannel=verifiedInvitation;dc.binaryType="arraybuffer";
     dc.onopen=()=>status(merchant?"Connected. Waiting for sample.":"Connected. Send the sample document.");
     dc.onclose=()=>{
       if(channel!==dc)return;
-      if(!received)status(pilot?"Connection closed before verified receipt. Submit again when this shop is online.":"Connection closed. Exchange fresh codes to retry.");
-      if(pilot&&!merchant)resumeDiscovery();
+      if(pilot&&!merchant){
+        clearInterval(heartbeat);channel=null;
+        availability.dataset.connection="closed";
+        showAvailability("offline","Reconnecting…");
+        if(submitting&&!received)status("Order not confirmed. Please retry.");
+        sent=false;sendingTest=null;
+        resumeDiscovery();
+      }else if(!received)status("Connection closed. Exchange fresh codes to retry.");
     };
     dc.onerror=()=>status("Data channel error. Exchange fresh connection codes.");
     let chain=Promise.resolve();
@@ -372,6 +448,7 @@ async function init(){
         if(typeof e.data==="string"){
           if(e.data.length>16384)throw Error("Invalid message");
           const message=JSON.parse(e.data);
+          if(pilot&&!merchant&&message.type==="pong"){heartbeatAt=Date.now();return;}
           if(privateChannel && message.type==="test-offer" && merchant){
             if(expected||incomingTest||received||!/^[-a-f0-9]{36}$/.test(message.id)||message.slug!==slug)throw Error("Invalid test order");
             const manifest=message.manifest?.files&&pilot?validateBatchManifest(message.manifest):validateTestManifest(message.manifest);
@@ -392,8 +469,8 @@ async function init(){
           }
           if(privateChannel && !merchant && message.type==="test-decline"){
             if(message.id!==sendingTest?.id)throw Error("Invalid decline");
-            sendingTest=null;sent=false;status("Merchant declined the test document.");
-            if(pilot){dc.close();resumeDiscovery();}
+            sendingTest=null;sent=false;status(message.reason||"Shop declined the order.");
+            if(pilot)resumeDiscovery();
             return;
           }
           if(merchant){
@@ -403,7 +480,7 @@ async function init(){
             if(!sent || message.type!=="receipt" || message.id!==ticket || !/^\d{4}-\d{2}-\d{2}-\d{3,}$/.test(message.token))throw Error("Invalid receipt");
             if(sendingTest && (message.total!==sendingTest.manifest.total||sendingTest.offset!==sendingTest.file.size))throw Error("Invalid test receipt");
             received=true;status("Verified delivery acknowledged by merchant. Practice token "+message.token);
-            if(pilot)setTimeout(()=>{if(channel===dc){dc.close();resumeDiscovery();}},250);
+            if(pilot){sent=false;sendingTest=null;resumeDiscovery();}
           }
         }else{
           if(privateChannel && merchant && incomingTest){
@@ -446,8 +523,12 @@ async function init(){
       status("Copy this answer to the customer device.");
     });
     action(pilot?"Clear All Local Data — Keep Me Logged In":"Clear received practice files",async()=>{
-      if(pilot&&channel?.readyState==="open"&&!received)throw Error("Wait until the active transfer finishes or pause receiving.");
-      if(confirm("Delete practice documents for this shop?")){await stored(true);await render();status("Practice documents cleared. Token counter retained.");}
+      if(pilot&&activeTransfers.size)throw Error("Wait until orders finish receiving.");
+      if(confirm("Delete local test documents?")){
+        clearing=true;
+        try{await stored(true);await render();status("Practice documents cleared. Token counter retained.");}
+        finally{clearing=false;}
+      }
     });
     if(pilot){
       const start=async()=>{
@@ -456,7 +537,7 @@ async function init(){
         status("Starting shop discovery…");
         await listenShop(identity,controller.signal,status,dc=>{
           if(controller.signal.aborted){dc.close();return;}
-          reset();bind(dc,true);status("Customer connected · waiting for order");
+          bindPilotMerchant(dc);
         });
       };
       const tools=document.createElement("details");tools.innerHTML="<summary>Shop settings</summary>";tools.className="shop-tools";
@@ -467,13 +548,13 @@ async function init(){
       section.append(tools);
       testBox.hidden=true;
       const link=new URL(location.href);link.search="?customer="+slug;link.hash="";
-      const a=document.createElement("a");a.href=link.href;a.textContent="Open customer page";a.className="btn";get("buttons").append(a);
+      const a=document.createElement("a");a.href=link.href;a.textContent="Open customer page";a.className="btn";
       const qrPanel=document.createElement("details");qrPanel.innerHTML="<summary>Customer QR and link</summary>";
       const qr=qrcode(0,"M");qr.addData(link.href);qr.make();
       const image=new Image();image.src=qr.createDataURL(5);image.width=220;image.alt="Permanent customer QR for "+identity.name;
       const copy=document.createElement("button");copy.type="button";copy.textContent="Copy customer link";
       copy.onclick=async()=>{try{await navigator.clipboard.writeText(link.href);copy.textContent="Copied";}catch{prompt("Copy customer link",link.href);}};
-      qrPanel.append(image,document.createElement("br"),copy);
+      qrPanel.append(image,document.createElement("br"),copy,a);
       get("buttons").after(qrPanel);
       void start().catch(e=>status(e.message));
     }
@@ -498,17 +579,14 @@ async function init(){
       try{
         if(!testBox.querySelector("#test-consent").checked||!selectedManifest||!selectedFile)throw Error("Choose a test file and confirm it contains no private data.");
         const manifest=selectedManifest, file=selectedFile, id=crypto.randomUUID();
-        if(!confirm("Submit "+(manifest.files?.length||1)+" document(s) for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
+        if(!pilot&&!confirm("Submit "+(manifest.files?.length||1)+" document(s) for ₹"+(manifest.total/100).toFixed(2)+"?"))return;
         if(pilot){
           if(submitting||(sent&&!received&&channel?.readyState==="open"))throw Error("An order is still being transferred.");
+          // Reuse the authenticated data channel established on page load.
+          const connection=await checkMerchant();
+          if(!connection||connection.readyState!=="open")throw Error("Shop unavailable. Please try again when connected.");
           submitting=true;started=true;stopProbe();
-          showAvailability("checking","Connecting to your shop…");
-          pilotConnection?.abort();reset();
-          const controller=pilotConnection=new AbortController();
-          const connection=await findShop(slug,controller.signal,status);
-          if(controller.signal.aborted){connection.close();throw Error("Connection cancelled");}
-          bind(connection,true);
-          showAvailability("verified","Shop connected");
+          received=false;
         }else{
           if(!privateChannel||channel?.readyState!=="open")throw Error("Connect through an approved private PeerJS invitation first.");
           if(sent)throw Error("An order is already submitted on this connection. Create a fresh invitation.");
@@ -539,14 +617,14 @@ async function init(){
       void checkMerchant();
       window.addEventListener("online",()=>void checkMerchant());
       window.addEventListener("offline",()=>{
-        stopProbe();showAvailability("offline","Your device is offline. Rechecking automatically when internet returns.");
+        stopProbe();pilotConnection?.abort();showAvailability("offline","No internet connection");
       });
     }
     if(!merchant){
       section.querySelector("h2").after(availability);
       testBox.after(get("status"));
     }
-    window.addEventListener("pagehide",()=>{leaving=true;stopProbe();shopController?.abort();pilotConnection?.abort();channel?.close();});
+    window.addEventListener("pagehide",()=>{leaving=true;stopProbe();clearInterval(heartbeat);shopController?.abort();pilotConnection?.abort();channel?.close();});
     window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
     return;
   }

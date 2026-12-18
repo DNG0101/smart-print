@@ -17,17 +17,18 @@ export async function listenShop(identity,signal,status,onReady){
  const Peer=await peerClass();
  if(signal.aborted)return;
  const peer=new Peer(peerID(identity.slug),iceOptions());
- let busy=null,timer,attempts=0;
- const pending=new Set();
+ let timer,attempts=0;
+ const pending=new Set(),connected=new Set();
+ const maxConnections=12;
  let stopped=false;
  function stop(){
   if(stopped)return;stopped=true;
   clearTimeout(timer);signal.removeEventListener("abort",stop);
-  for(const c of pending)c.close();pending.clear();busy?.close();peer.destroy();
+  for(const c of [...pending,...connected])c.close();pending.clear();connected.clear();peer.destroy();
  }
  signal.addEventListener("abort",stop,{once:true});
  if(signal.aborted){stop();return;}
- peer.on("open",()=>{attempts=0;clearTimeout(timer);timer=null;if(!stopped&&!busy)status("Shop online · accepting test orders");});
+ peer.on("open",()=>{attempts=0;clearTimeout(timer);timer=null;if(!stopped)status("Shop online · accepting test orders");});
  peer.on("error",e=>{if(!signal.aborted)status(e.type==="unavailable-id"?"Shop is already open elsewhere or the previous connection is being released. Retry receiving.":"Shop discovery error ("+(e.type||"network")+"). Retry receiving.");});
  peer.on("disconnected",()=>{
   if(signal.aborted||timer)return;
@@ -37,7 +38,7 @@ export async function listenShop(identity,signal,status,onReady){
  peer.on("connection",conn=>{
   const purpose=conn.metadata?.purpose||"order";
   if(stopped||signal.aborted||!["order","probe"].includes(purpose)||
-     (purpose==="order"&&busy)||pending.size>=6||
+     pending.size>=6||connected.size>=maxConnections||
      conn.metadata?.kind!=="sp-pilot-v1"||conn.metadata?.slug!==identity.slug){
     conn.on("open",()=>conn.close());conn.close();return;
   }
@@ -46,10 +47,7 @@ export async function listenShop(identity,signal,status,onReady){
   const touch=()=>{clearTimeout(idle);idle=setTimeout(()=>conn.close(),120000);};
   conn.on("close",()=>{
     clearTimeout(expire);clearTimeout(idle);pending.delete(conn);
-    if(busy===conn){
-      busy=null;
-      if(!stopped&&!signal.aborted)status(peer.disconnected?"Shop reconnecting…":"Shop online · accepting test orders");
-    }
+    connected.delete(conn);
   });
   conn.on("error",()=>conn.close());
   const hello=async raw=>{
@@ -63,11 +61,11 @@ export async function listenShop(identity,signal,status,onReady){
     if(purpose==="probe"){
       // A verified presence check never reserves the order receiver.
       conn.off("data",hello);
-      conn.send(JSON.stringify({type:"identity",publicKey:identity.publicKey,signature,available:!busy}));
+      conn.send(JSON.stringify({type:"identity",publicKey:identity.publicKey,signature,available:connected.size<maxConnections}));
       return;
     }
-    if(busy)throw Error("Shop busy");
-    busy=conn;clearTimeout(expire);pending.delete(conn);conn.off("data",hello);
+    if(connected.size>=maxConnections)throw Error("Shop busy");
+    connected.add(conn);clearTimeout(expire);pending.delete(conn);conn.off("data",hello);
     conn.on("data",touch);touch();
     const dc=adapter(conn);onReady(dc);
     conn.send(JSON.stringify({type:"identity",publicKey:identity.publicKey,signature,available:true}));
@@ -90,7 +88,7 @@ async function connectOnce(Peer,slug,signal,purpose="order"){
    if(!conn){fail(Error("Connection unavailable"));return;}
    conn.on("open",()=>conn.send(JSON.stringify({type:"identify",nonce})));
    conn.on("close",()=>{if(!finished)fail(Error("Shop busy or offline"));else{signal.removeEventListener("abort",cancel);peer.destroy();}});
-   conn.on("error",e=>fail(e));
+   conn.on("error",e=>{if(finished){conn.close();peer.destroy();}else fail(e);});
    const identify=async raw=>{
     try{
      if(finished||typeof raw!=="string"||raw.length>1024)throw Error("Invalid shop response");
