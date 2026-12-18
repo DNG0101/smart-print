@@ -70,12 +70,13 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
   if(typeof Peer!=="function")throw Error("PeerJS failed to load");
   const peer=merchant?new Peer(id,iceOptions()):new Peer(iceOptions());
   const expires=Date.now()+10*60*1000;
-  let accepted=false,ready=false,active=null,closed=false,retries=0;
+  let accepted=false,ready=false,active=null,closed=false,retries=0,reconnectTimer=null;
   const pending=new Set(),timers=new Set();
   function later(fn,ms){const t=setTimeout(()=>{timers.delete(t);if(!closed)fn();},ms);timers.add(t);return t;}
   function cancel(t){clearTimeout(t);timers.delete(t);}
   function stop(){
     if(closed)return;closed=true;
+    signal.removeEventListener("abort",stop);
     for(const t of timers)clearTimeout(t);timers.clear();
     for(const c of pending)c.close();
     pending.clear();active?.close();peer.destroy();
@@ -86,13 +87,13 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
   function handshake(conn){
     if(closed||accepted||Date.now()>expires||pending.size>=3||
        (merchant&&(conn.metadata?.kind!=="sp-practice-v1"||conn.metadata?.slug!==slug))){
-      conn.on("open",()=>conn.close());if(conn.open)conn.close();return;
+      conn.on("open",()=>conn.close());conn.close();return;
     }
     pending.add(conn);
     let stage=0,c="",m="",done=false,chain=Promise.resolve();
     const timeout=later(()=>{conn.close();if(!merchant)fail("Invitation connection timed out. Try again or use manual codes.");},30000);
     const finish=()=>{
-      if(closed||accepted||done||Date.now()>expires)throw Error("Invitation expired or used");
+      if(closed||accepted||done||!conn.open||Date.now()>expires)throw Error("Invitation expired or used");
       done=true;accepted=true;ready=true;active=conn;pending.delete(conn);cancel(timeout);
       for(const other of pending)other.close();pending.clear();
       conn.off("data",receive);
@@ -125,13 +126,17 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
     conn.on("open",()=>{
       if(!merchant && stage===0){c=newInvite();stage=1;conn.send(JSON.stringify({type:"hello",c}));}
     });
-    conn.on("close",()=>{cancel(timeout);pending.delete(conn);if(!done&&!merchant&&!closed)fail("Merchant invitation unavailable or declined. Ask for a fresh code.");});
+    conn.on("close",()=>{
+      cancel(timeout);pending.delete(conn);
+      if(done){stop();return;}
+      if(!merchant&&!closed)fail("Merchant invitation unavailable or declined. Ask for a fresh code.");
+    });
     conn.on("error",()=>{conn.close();if(!merchant&&!closed)fail("Could not connect to merchant. Try the same Wi-Fi or manual codes.");});
   }
   peer.on("connection",conn=>merchant?handshake(conn):conn.close());
   const opening=later(()=>fail("PeerJS Cloud did not respond. Retry or use manual codes."),20000);
   peer.on("open",()=>{
-    cancel(opening);retries=0;
+    cancel(opening);if(reconnectTimer!==null){cancel(reconnectTimer);reconnectTimer=null;}retries=0;
     if(ready)return;
     if(merchant){onStatus("Online invitation ready. Share it privately; expires in 10 minutes.");}
     else if(!pending.size){
@@ -142,11 +147,16 @@ export async function startCloud({merchant,slug,code,signal,onStatus,onReady,app
   });
   peer.on("error",e=>{if(!ready)fail("PeerJS connection unavailable ("+(e.type||"network")+"). Retry or use manual codes.");});
   peer.on("disconnected",()=>{
-    if(ready||closed)return;
-    if(retries>=3){fail("Pairing service offline. Use manual connection codes.");return;}
-    const retry=()=>{if(closed||ready||!peer.disconnected)return;if(retries>=3){fail("Pairing service offline. Use manual connection codes.");return;}
-      onStatus("Reconnecting to pairing service…");retries++;try{peer.reconnect();}catch{}later(retry,5000);};
-    later(retry,1000);
+    if(ready||closed||reconnectTimer!==null)return;
+    const retry=()=>{
+      reconnectTimer=null;
+      if(closed||ready||!peer.disconnected)return;
+      if(retries>=3){fail("Pairing service offline. Use manual connection codes.");return;}
+      onStatus("Reconnecting to pairing service…");retries++;
+      try{peer.reconnect();}catch{}
+      if(!closed&&peer.disconnected&&reconnectTimer===null)reconnectTimer=later(retry,5000);
+    };
+    reconnectTimer=later(retry,1000);
   });
   later(()=>{if(!ready)fail("Invitation expired. Create or request a new one.");},10*60*1000);
 }

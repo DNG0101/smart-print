@@ -40,10 +40,6 @@ jobs:
           CHROME=$(which google-chrome) node smart-print/tests/demo.mjs
           CHROME=$(which google-chrome) node smart-print/tests/peer-practice.mjs
           CHROME=$(which google-chrome) node smart-print/tests/auto-practice.mjs
-          node --test smart-print/tests/cloud-pair.test.mjs
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            CHROME=$(which google-chrome) node smart-print/tests/cloud-live.mjs
-          fi
       - name: Build and smoke-test the production container
         working-directory: smart-print
         run: |

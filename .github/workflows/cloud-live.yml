@@ -1,0 +1,39 @@
+name: PeerJS live connectivity
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cloud-pair.js'
+      - 'peer-practice.js'
+      - 'vendor/**'
+      - 'tests/cloud-live.mjs'
+      - '.github/workflows/cloud-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: smart-print
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: DNG0101/auth
+          path: auth
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test live PeerJS Cloud using synthetic files
+        run: |
+          set -euo pipefail
+          npm ci --prefix smart-print --ignore-scripts
+          python3 -m http.server 8008 --bind 127.0.0.1 &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8008/smart-print/ >/dev/null
+          CHROME=$(which google-chrome) node smart-print/tests/cloud-live.mjs

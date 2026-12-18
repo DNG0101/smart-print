@@ -30,7 +30,12 @@ async function storeOrder(id, settings, bytes) {
       tx.onabort=()=>reject(tx.error || Error("Storage transaction aborted"));
       const lookup=orders.get(id);
       lookup.onsuccess=()=>{
-        if(lookup.result){result=lookup.result; if(result.slug!==slug)tx.abort(); return;}
+        if(lookup.result){
+          result=lookup.result;
+          if(result.slug!==slug||price(result.settings)!==price(settings)||
+            JSON.stringify(result.settings)!==JSON.stringify(settings))tx.abort();
+          return;
+        }
         const date=day(), key=slug+":"+date, count=counters.get(key);
         count.onsuccess=()=>{
           const n=(count.result || 0)+1;
@@ -116,7 +121,10 @@ function init(){
     if(cloudController){cloudController.abort();cloudController=null;}
     section.querySelector("#cloud-qr")?.replaceChildren();
     if(signalSocket){signalSocket.onclose=null;signalSocket.close();signalSocket=null;}
-    channel?.close();pc?.close();pc=null;channel=null;expected=null;outgoing=null;sent=false;received=false;ticket=null;
+    const previousChannel=channel,previousPc=pc;
+    pc=null;channel=null;
+    if(previousChannel){previousChannel.onclose=null;previousChannel.onerror=null;previousChannel.onmessage=null;previousChannel.close();}
+    previousPc?.close();expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
   }
   function bind(dc){
@@ -127,6 +135,7 @@ function init(){
     let chain=Promise.resolve();
     dc.onmessage=e=>{
       chain=chain.then(async()=>{
+        if(channel!==dc)return;
         if(typeof e.data==="string"){
           if(e.data.length>2048)throw Error("Invalid message");
           const message=JSON.parse(e.data);
@@ -140,10 +149,11 @@ function init(){
         }else{
           if(!merchant || !expected || received || !(e.data instanceof ArrayBuffer) || e.data.byteLength!==sample.byteLength || await sha(e.data)!==expected.sha)throw Error("Sample integrity check failed");
           const order=await storeOrder(expected.id,expected.settings,e.data);
+          if(channel!==dc)return;
           dc.send(JSON.stringify({type:"receipt",id:expected.id,token:order.token}));
           received=true;status("Verified and saved in this browser. Practice token "+order.token);await render();
         }
-      }).catch(e=>{status(e.message);dc.close();});
+      }).catch(e=>{if(channel===dc)status(e.message);dc.close();});
     };
   }
   function make(){
@@ -176,7 +186,7 @@ function init(){
     action("Connect to merchant",async()=>{
       if(!pc)throw Error("Create an offer first.");
       await pc.setRemoteDescription(decode(get("in").value,"answer"));
-      status("Connecting…");
+      if(channel?.readyState!=="open")status("Connecting…");
     });
     action("Send sample document",async()=>{
       if(channel?.readyState!=="open")throw Error("Connect to the merchant first.");
@@ -258,7 +268,10 @@ function init(){
   if(merchant)cloudCode.readOnly=true;
   else{
     const code=new URLSearchParams(location.hash.slice(1)).get("peer");
-    if(code && /^[a-f0-9]{32}$/.test(code)){cloudCode.value=code;cloudBox.open=true;}
+    if(code && /^[a-f0-9]{32}$/.test(code)){
+      cloudCode.value=code;cloudBox.open=true;
+      history.replaceState(null,"",location.pathname+location.search);
+    }
   }
   cloudButton(merchant?"Create online invitation":"Find invited merchant",async()=>{
     if(!navigator.onLine)throw Error("Internet is offline. Try manual codes on the same network.");
@@ -284,7 +297,7 @@ function init(){
     });
   });
   if(merchant)cloudButton("Copy customer invitation link",async()=>{
-    if(!cloudCode.value)throw Error("Create an online invitation first.");
+    if(!cloudBox.querySelector("#cloud-qr img")||!cloudCode.value)throw Error("Create an active online invitation first.");
     const link=new URL(location.href);link.search="?customer="+slug;link.hash="peer="+cloudCode.value;
     try{await navigator.clipboard.writeText(link.href);cloudInfo.textContent="Invitation link copied.";}catch{prompt("Copy private invitation link",link.href);}
   });
