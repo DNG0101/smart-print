@@ -50,6 +50,29 @@ try {
   await m.goto(origin+"/auth/?account=existing");
   await wait(m,"Your registered merchant account");
   await wait(m,email);
+  // A separate browser context uses the same authoritative account, not
+  // a local identity, PAT, backup file, or copied browser storage.
+  const independent=await browser.newPage();
+  try{
+    await independent.goto(url);
+    await independent.getByRole("button",{name:"Merchant login",exact:true}).waitFor();
+    assert.equal(await independent.locator('input[type=file]').count(),0);
+    await independent.fill("[name=email]",email);
+    await independent.fill("[name=password]",password);
+    await click(independent,"Merchant login");
+    await wait(independent,"Order queue");
+    assert.equal(independent.url(),url);
+    await independent.reload();
+    await wait(independent,"Order queue");
+    // Both independent sessions refer to the same shop.
+    const profile=await independent.evaluate(async()=>fetch("/api/v1/auth/me",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.json()));
+    assert.equal(profile.slug,"paper-corner");
+    assert(profile.sessions.length>=2);
+    const revoked=await independent.evaluate(async device=>fetch("/api/v1/auth/revoke",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({device})}).then(r=>r.status),profile.device);
+    assert.equal(revoked,200);
+    await independent.reload();
+    await independent.getByRole("button",{name:"Merchant login",exact:true}).waitFor();
+  }finally{await independent.close();}
   await m.goto(url);
   await wait(m,"Order queue");
   await click(m, "Pause receiving");

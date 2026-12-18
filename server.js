@@ -70,7 +70,9 @@ function available(tenant, now) {
   const devices = online.get(tenant);
   if (!devices) return false;
   for (const [device, seen] of devices)
-    if (seen <= now - 30000) devices.delete(device);
+    if (seen <= now - 30000 ||
+        !one("select 1 from sessions join shops using(id) where device=? and id=? and expires>? and verified and active",device,tenant,now))
+      devices.delete(device);
   if (!devices.size) online.delete(tenant);
   return devices.size > 0;
 }
