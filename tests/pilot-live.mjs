@@ -75,6 +75,7 @@ try{
  // Independent customer B delivers only to B; the customer never enters a pairing code.
  const bContent=Buffer.from("Synthetic document for shop B only\n");
  await otherCustomer.locator("#test-file").setInputFiles({name:"shop-b.txt",mimeType:"text/plain",buffer:bContent});
+ await otherCustomer.locator("#body [name=copies]").fill("1");
  await otherCustomer.waitForFunction(()=>document.querySelector("#test-quote")?.textContent.includes("Total: ₹1.00"));
  await otherCustomer.locator("#test-consent").check();
  otherMerchant.on("dialog",d=>d.accept());otherCustomer.on("dialog",d=>d.accept());
