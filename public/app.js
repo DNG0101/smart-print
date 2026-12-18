@@ -66,10 +66,10 @@ async function api(op, data = {}) {
       body: JSON.stringify({ ...data, slug }),
     },
   );
-  if (merchant && r.status === 401) {
+  if (merchant && r.status === 401 && user && op !== "auth/login") {
     stopped = true;
-    location.replace("/auth/?account=login&shop=" + slug);
-    throw Error("Session ended");
+    location.reload();
+    throw Error("Session ended. Sign in again.");
   }
   const result = await r.json();
   if (!r.ok) throw Object.assign(Error(result.error || "Request failed"), { status: r.status });
@@ -474,11 +474,34 @@ async function tracking(id, secret) {
   await poll();
 }
 
+function merchantLogin() {
+  main.innerHTML = `<section class="narrow"><span class="tag">Merchant workspace</span><h1>${esc(shop.name)}</h1><h2>Merchant login</h2><p>Sign in with the email and password registered for this shop.</p><form id="merchant-login"><label>Email ID<input type="email" name="email" autocomplete="username" required></label><label>Password<input type="password" name="password" autocomplete="current-password" minlength="12" maxlength="128" required></label><label><input type="checkbox" name="remember" checked> Keep me logged in on this trusted device</label><button type="submit" class="primary">Merchant login</button><output aria-live="polite"></output></form><p><a href="/auth/?account=create">Create a shop account</a> · <a href="/auth/?account=forgot-password">Forgot password?</a> · <a href="/auth/?account=resend">Resend verification</a></p></section>`;
+  const form = $("#merchant-login");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const btn = $("button",form), output = $("output",form);
+    btn.disabled = true;output.textContent = "";
+    try {
+      const data = Object.fromEntries(new FormData(form));
+      const result = await api("auth/login", {...data, shop:slug});
+      if(result.slug!==slug)throw Error("Incorrect shop account");
+      form.reset();
+      location.reload();
+    } catch(e) { output.textContent=e.message; }
+    finally { btn.disabled=false; }
+  };
+}
 async function dashboard() {
-  user = await api("auth/me");
+  try {
+    user = await api("auth/me");
+  } catch(e) {
+    if(e.status!==401)throw e;
+    user=null;
+    return merchantLogin();
+  }
   if (user.id !== shop.id) {
-    location.replace("/auth/?account=login&shop=" + slug);
-    return;
+    user=null;
+    return merchantLogin();
   }
   await unlock((await api("vault")).material);
   let jobs = [],
