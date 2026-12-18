@@ -1,0 +1,22 @@
+{
+  "name": "smart-print",
+  "version": "1.0.0",
+  "description": "",
+  "main": "server.js",
+  "scripts": {
+    "test": "node --test",
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "6.5.438",
+    "ws": "8.23.3"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
