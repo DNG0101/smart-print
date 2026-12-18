@@ -92,7 +92,7 @@ function init(){
   section.innerHTML='<h2>Browser-to-browser transfer lab</h2><p>Educational test only. Sends a built-in sample text document, not your files. Exchange the connection codes privately with the other test device. A direct connection may fail on restricted networks. No real login, orders or payments.</p><label><input type="checkbox" id="peer-stun"> Use Google public STUN (optional; sends connection discovery requests to Google)</label><label>Received connection code<textarea id="peer-in" rows="3" maxlength="30000" autocomplete="off" spellcheck="false"></textarea></label><label>My connection code<textarea id="peer-out" rows="3" readonly></textarea></label><div class="row" id="peer-buttons"></div><p id="peer-status" role="status" aria-live="polite">Not connected.</p><div id="peer-orders"></div>';
   document.querySelector("main").append(section);
   const get=id=>section.querySelector("#peer-"+id), status=s=>get("status").textContent=s;
-  let pc, channel, expected, outgoing, sent=false, received=false, ticket;
+  let pc, channel, expected, outgoing, sent=false, received=false, ticket, signalSocket;
   const action=(label,fn)=>{
     const b=document.createElement("button");b.type="button";b.textContent=label;get("buttons").append(b);
     b.onclick=async()=>{b.disabled=true;try{await fn();}catch(e){status(e.message);}finally{b.disabled=false;}};
@@ -111,6 +111,7 @@ function init(){
     }
   }
   function reset(){
+    if(signalSocket){signalSocket.onclose=null;signalSocket.close();signalSocket=null;}
     channel?.close();pc?.close();pc=null;channel=null;expected=null;outgoing=null;sent=false;received=false;ticket=null;
     get("out").value="";status("Not connected.");
   }
@@ -187,6 +188,61 @@ function init(){
     get("out").focus();get("out").select();status("Copy the selected code manually.");
   });
   action("Reset connection",reset);
-  window.addEventListener("pagehide",()=>{channel?.close();pc?.close();});
+  // Optional trusted signaling host. Manual offer/answer remains available.
+  async function enablePairing(){
+    const cfg=await fetch("../auth/deployment.json",{cache:"no-cache"}).then(r=>{if(!r.ok)throw Error("Config unavailable");return r.json();});
+    if(!cfg.practiceSignalOrigin)return;
+    const base=new URL(cfg.practiceSignalOrigin);
+    const local=location.hostname==="127.0.0.1" && base.origin==="http://127.0.0.1:3100";
+    if(base.origin!==cfg.practiceSignalOrigin || (!local && base.protocol!=="https:"))return;
+    const endpoint=base.origin.replace(/^http/,"ws")+"/practice-signal";
+    const label=document.createElement("label");
+    label.textContent=merchant?"Private one-time invitation":"Merchant invitation";
+    const invite=document.createElement("input");
+    invite.id="peer-invite";invite.maxLength=32;invite.readOnly=merchant;invite.autocomplete="off";invite.spellcheck=false;
+    label.append(invite);get("buttons").before(label);
+    action(merchant?"Create private invitation":"Join private invitation",async()=>{
+      const code=invite.value.trim();
+      if(!merchant && !/^[a-f0-9]{32}$/.test(code))throw Error("Paste the merchant's 32-character invitation.");
+      const chosen=merchant?null:settings();
+      if(chosen)price(chosen);
+      const connection=make();
+      if(merchant)connection.ondatachannel=e=>bind(e.channel);
+      else{outgoing=chosen;bind(connection.createDataChannel("practice"));}
+      const ws=signalSocket=new WebSocket(endpoint);
+      const send=m=>ws.send(JSON.stringify(m));
+      let chain=Promise.resolve();
+      ws.onopen=()=>send(merchant?{type:"create",slug}:{type:"join",slug,code});
+      ws.onerror=()=>status("Automatic signaling unavailable. Use manual connection codes.");
+      ws.onclose=()=>{if(channel?.readyState!=="open" && !received)status("Invitation expired or signaling disconnected. Create a fresh invitation or use manual codes.");};
+      ws.onmessage=e=>{
+        chain=chain.then(async()=>{
+          if(ws!==signalSocket)return;
+          const m=JSON.parse(e.data);
+          if(m.type==="invite" && merchant){
+            invite.value=m.code;status("Share this private one-time invitation with the customer.");
+          }else if(m.type==="joined"){
+            status("Peer joined. Connecting…");
+            if(!merchant){
+              const d=await gather(connection,await connection.createOffer());
+              send({type:"offer",sdp:d.sdp});
+            }
+          }else if(m.type==="offer" && merchant){
+            await connection.setRemoteDescription({type:"offer",sdp:m.sdp});
+            const d=await gather(connection,await connection.createAnswer());
+            send({type:"answer",sdp:d.sdp});
+          }else if(m.type==="answer" && !merchant){
+            await connection.setRemoteDescription({type:"answer",sdp:m.sdp});
+          }else throw Error("Unexpected signaling response");
+        }).catch(e=>{status(e.message);ws.close();});
+      };
+    });
+    if(merchant)action("Copy private invitation",async()=>{
+      if(!invite.value)throw Error("Create an invitation first.");
+      try{await navigator.clipboard.writeText(invite.value);}catch{invite.focus();invite.select();}
+    });
+  }
+  enablePairing().catch(()=>{});
+  window.addEventListener("pagehide",()=>{signalSocket?.close();channel?.close();pc?.close();});
 }
 try{init();}catch(e){console.error("Practice transfer:",e.message);}

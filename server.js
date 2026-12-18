@@ -16,6 +16,7 @@ import {
 import { defaults, rules, quote } from "./public/pricing.js";
 import { randomBytes } from "node:crypto";
 import { WebSocketServer } from "ws";
+import { installPracticeSignaling } from "./practice-signal.js";
 db.exec(`create table if not exists vault(tenant text primary key,material text);
 create table if not exists prices(tenant text primary key,version integer,data text);
 create table if not exists jobs(id text primary key,tenant text,proof text,created integer,updated integer,status text,token text,quote text,rates text,note text,paid integer default 0,method text default '',receiver text,revision integer default 0,unique(tenant,token));
@@ -289,12 +290,14 @@ for (const f of ["pdf.min.mjs", "pdf.worker.min.mjs"])
     import.meta.url,
   );
 export const server = serve(api, assets);
+installPracticeSignaling(server, origin);
 const relay = new WebSocketServer({
   noServer: true,
   maxPayload: 70000,
   perMessageDeflate: false,
 });
 server.on("upgrade", (req, sock, head) => {
+  if (req.url === "/practice-signal") return;
   if (
     req.headers.origin !== origin ||
     req.headers.host !== new URL(origin).host ||

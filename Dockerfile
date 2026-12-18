@@ -13,7 +13,7 @@ COPY --from=build /app/auth/public /app/auth/public
 COPY --from=build /app/auth/node_modules /app/auth/node_modules
 COPY --from=build /app/auth/package.json /app/auth/server.js /app/auth/
 COPY --from=build /app/smart-print/node_modules ./node_modules
-COPY package.json server.js ./
+COPY package.json server.js practice-signal.js ./
 COPY public ./public
 RUN mkdir -p /data && chown node:node /data
 USER node

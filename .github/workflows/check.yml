@@ -39,6 +39,7 @@ jobs:
           trap 'kill "$!"' EXIT
           CHROME=$(which google-chrome) node smart-print/tests/demo.mjs
           CHROME=$(which google-chrome) node smart-print/tests/peer-practice.mjs
+          CHROME=$(which google-chrome) node smart-print/tests/auto-practice.mjs
       - name: Build and smoke-test the production container
         working-directory: smart-print
         run: |
