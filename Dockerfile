@@ -1,6 +1,6 @@
 FROM node:24-bookworm AS build
 WORKDIR /app
-ARG IDENTITY_COMMIT=0762b397ee5e8e13acfbd6ca1cb35e1584c86a2a
+ARG IDENTITY_COMMIT=6420da0a69175c612946f2dec88a5dede811040b
 RUN git init auth && cd auth && git fetch --depth=1 https://github.com/DNG0101/auth.git "$IDENTITY_COMMIT" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$IDENTITY_COMMIT" && npm ci --ignore-scripts --omit=dev
 WORKDIR /app/smart-print
 COPY package*.json ./
