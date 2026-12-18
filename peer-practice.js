@@ -3,7 +3,7 @@ import { newInvite, readInvite, startCloud, iceOptions } from "./cloud-pair.js";
 import qrcode from "./qr.js";
 import {describeTestFile,validateTestManifest,verifyTestFile,maxTestBytes,frameSize,batchManifest,validateBatchManifest,manifestBytes,verifyBatch,mime,maxTestFiles} from "./test-document.js";
 import {preview,printDocument,printInstructions} from "./public/files.js";
-import {pilotSlug,savedShop,getShop,unlockShop,logoutShop} from "../auth/pilot-identity.js";
+import {pilotSlug,savedShop,getShop,unlockShop,logoutShop,restoreShopBackup,publicShops} from "../auth/pilot-identity.js";
 import {listenShop,findShop} from "./pilot-peer.js";
 
 const params = new URLSearchParams(location.search);
@@ -126,21 +126,32 @@ async function init(){
       identity=await savedShop(slug);
       if(!identity){
         const local=await getShop(slug);
-        if(!local){document.querySelector("#body").textContent="This local merchant account was not created in this browser. Use the original browser profile.";return;}
+
         const panel=document.createElement("section");
         panel.innerHTML='<h2>Merchant login</h2><p>Use the fictional test account created on this browser.</p><form><label>Test email ID<input type="email" name="email" required autocomplete="off"></label><label>Test passphrase<input type="password" name="password" minlength="12" required autocomplete="current-password"></label><label><input type="checkbox" name="remember" checked> Keep me logged in on this trusted test device</label><button>Merchant login</button><output aria-live="polite"></output></form>';
         document.querySelector("#body").append(panel);
         const form=panel.querySelector("form");
+        if(!local){
+          panel.querySelector("p").textContent="First time on this browser? Restore your private shop backup.";
+          const backup=document.createElement("label");backup.textContent="Private shop backup";
+          const file=document.createElement("input");file.name="backup";file.type="file";file.accept=".json";file.required=true;backup.append(file);form.prepend(backup);
+        }
         identity=await new Promise(resolve=>{
           form.onsubmit=async e=>{
             e.preventDefault();const btn=form.querySelector("button"),out=form.querySelector("output");btn.disabled=true;
-            try{const f=Object.fromEntries(new FormData(form));const u=await unlockShop(slug,f.email,f.password,!!f.remember);form.reset();resolve(u);}catch(e){out.textContent=e.message;}finally{btn.disabled=false;}
+            try{const f=Object.fromEntries(new FormData(form));
+              if(!await getShop(slug)){
+                if(!f.backup||f.backup.size<1||f.backup.size>8192)throw Error("Choose your private shop backup.");
+                await restoreShopBackup(await f.backup.text(),f.email,f.password,slug);
+              }
+              const u=await unlockShop(slug,f.email,f.password,!!f.remember);form.reset();resolve(u);}catch(e){out.textContent=e.message;}finally{btn.disabled=false;}
           };
         });
         document.querySelector("#body").replaceChildren();
       }
       document.querySelector("#shop").textContent=identity.name;
     }else{
+      void publicShops().then(rows=>{const shop=rows.find(r=>r.slug===slug);if(shop)document.querySelector("#shop").textContent=shop.name;}).catch(()=>{});
       // The permanent customer portal has one actual quote, not a sample
       // amount based on a user-entered hypothetical page count.
       const body=document.querySelector("#body");

@@ -60,8 +60,23 @@ try{
  // A separate customer browser cannot log in as the merchant.
  const outsider=await b.newPage();
  await outsider.goto(merchantUrl);
- await outsider.getByText("This local merchant account was not created in this browser.",{exact:false}).waitFor();
- await outsider.close();
+ await outsider.getByLabel("Private shop backup").waitFor();
+ assert.equal(await outsider.getByRole("heading",{name:"Merchant order queue"}).count(),0);
+ const backup=await merchant.evaluate(async()=>{const {exportShopBackup}=await import("../auth/pilot-identity.js");return exportShopBackup(new URL(location.href).searchParams.get("merchant"));});
+ const publicRecord=await merchant.evaluate(async pass=>{const {exportPublicShop}=await import("../auth/pilot-identity.js");return exportPublicShop(new URL(location.href).searchParams.get("merchant"),pass);},pass);
+ assert.deepEqual(Object.keys(publicRecord).sort(),["name","publicKey","signature","slug"]);
+ // A clean browser reads a signed public record without any credential or PAT.
+ await outsider.route("**/auth/registry.json",r=>r.fulfill({json:{version:1,shops:[publicRecord,{...publicRecord,name:"Tampered shop"}]}}));
+ await outsider.goto(base+"/auth/?account=existing");
+ await outsider.locator("#public-shops").getByRole("heading",{name:"Pilot Print",exact:true}).waitFor();
+ assert.equal(await outsider.locator("#public-shops").getByRole("heading",{name:"Tampered shop",exact:true}).count(),0);
+ await outsider.goto(merchantUrl);
+ await outsider.getByLabel("Private shop backup").setInputFiles({name:"shop.private.json",mimeType:"application/json",buffer:Buffer.from(backup)});
+ await outsider.getByLabel("Test email ID").fill(email);
+ await outsider.getByLabel("Test passphrase",{exact:true}).fill("incorrect-backup-passphrase");
+ await outsider.getByRole("button",{name:"Merchant login"}).click();
+ await outsider.getByText("Incorrect backup passphrase or damaged backup.",{exact:true}).waitFor();
+ assert.equal(await outsider.getByRole("heading",{name:"Merchant order queue"}).count(),0);
  const {PDFDocument,StandardFonts}=await import("pdf-lib");
  const pdf=await PDFDocument.create(),font=await pdf.embedFont(StandardFonts.Helvetica);
  for(let i=1;i<=3;i++)pdf.addPage().drawText("Fictional test page "+i,{x:50,y:700,size:18,font});
@@ -123,5 +138,16 @@ try{
  await merchant.getByRole("heading",{name:"Merchant order queue"}).waitFor();
  assert.equal(await merchant.locator("#peer-orders article").count(),0);
  assert.equal(await merchant.getByRole("button",{name:"Merchant login"}).count(),0);
+ await merchant.close();
+ // Move the same shop to an independent browser after releasing the old receiver.
+ await outsider.getByLabel("Test passphrase",{exact:true}).fill(pass);
+ await outsider.getByRole("button",{name:"Merchant login"}).click();
+ await outsider.getByRole("heading",{name:"Merchant order queue"}).waitFor();
+ assert.equal(await outsider.locator("#peer-orders article").count(),0);
+ assert.equal(await outsider.evaluate(()=>new URL(location.href).searchParams.get("merchant")),publicRecord.slug);
+ await outsider.reload();
+ await outsider.getByRole("heading",{name:"Merchant order queue"}).waitFor();
+ assert.equal(await outsider.getByRole("button",{name:"Merchant login"}).count(),0);
+ await outsider.close();
  console.log("Immediate authenticated channels, simultaneous idle customers, reuse on submit, two-shop isolation, recovery, multi-document transfer, direct print and cleanup passed");
 }catch(e){for(const [role,p] of [["merchant",merchant],["customer",customer]])console.error(role,(await p.locator("body").innerText()).slice(-2000));throw e;}finally{await b.close();}
