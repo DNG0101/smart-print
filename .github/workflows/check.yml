@@ -38,6 +38,7 @@ jobs:
           python3 -m http.server 8008 --bind 127.0.0.1 &
           trap 'kill "$!"' EXIT
           CHROME=$(which google-chrome) node smart-print/tests/demo.mjs
+          CHROME=$(which google-chrome) node smart-print/tests/peer-practice.mjs
       - name: Build and smoke-test the production container
         working-directory: smart-print
         run: |

@@ -1,0 +1,33 @@
+import { chromium } from "playwright-core";
+import assert from "node:assert/strict";
+const browser=await chromium.launch({executablePath:process.env.CHROME,args:["--no-sandbox"]});
+const customer=await browser.newPage(), merchant=await browser.newPage();
+const base="http://127.0.0.1:8008/smart-print/";
+try{
+  for(const p of [customer,merchant])p.setDefaultTimeout(35000);
+  await customer.goto(base+"?customer=venkateshwara-xerox");
+  await merchant.goto(base+"?merchant=venkateshwara-xerox");
+  await customer.getByRole("button",{name:"Create customer offer",exact:true}).click();
+  await customer.waitForFunction(()=>document.querySelector("#peer-out").value.length>0);
+  await merchant.locator("#peer-in").fill(await customer.locator("#peer-out").inputValue());
+  await merchant.getByRole("button",{name:"Accept customer offer",exact:true}).click();
+  await merchant.waitForFunction(()=>document.querySelector("#peer-out").value.length>0);
+  await customer.locator("#peer-in").fill(await merchant.locator("#peer-out").inputValue());
+  await customer.getByRole("button",{name:"Connect to merchant",exact:true}).click();
+  await customer.getByText("Connected. Send the sample document.",{exact:true}).waitFor();
+  await customer.getByRole("button",{name:"Send sample document",exact:true}).click();
+  await customer.getByText("Verified delivery acknowledged by merchant.",{exact:false}).waitFor();
+  await merchant.getByRole("heading",{name:/Received practice token/}).waitFor();
+  const token=await merchant.getByRole("heading",{name:/Received practice token/}).innerText();
+  assert.match(token,/\d{4}-\d{2}-\d{2}-001$/);
+  await merchant.reload();
+  await merchant.getByRole("heading",{name:token}).waitFor();
+  const [download]=await Promise.all([merchant.waitForEvent("download"),merchant.getByRole("button",{name:"Download verified sample"}).click()]);
+  const {readFile}=await import("node:fs/promises");
+  assert.match(await readFile(await download.path(),"utf8"),/SMART PRINT PRACTICE DOCUMENT/);
+  merchant.on("dialog",d=>d.accept());
+  await merchant.getByRole("button",{name:"Clear received practice files"}).click();
+  await merchant.getByText("Practice documents cleared. Token counter retained.",{exact:true}).waitFor();
+  assert.equal(await merchant.getByRole("heading",{name:token}).count(),0);
+  console.log("Static Pages WebRTC sample, integrity, IndexedDB receipt and cleanup passed");
+}finally{await browser.close();}
